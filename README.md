@@ -1,17 +1,23 @@
-# momo TTS
+# momo-tts
 
-在自己的 GPU 服务器上运行 **IndexTTS** 和 **GPT-SoVITS**。用一段参考音生成语音，接入 [momo](https://momoyeyu.github.io/momo/) 或其他使用兼容接口的客户端。
+为 [momo](https://momoyeyu.github.io/momo/) 和其他语音客户端提供自托管语音合成。在浏览器上传一段授权录音，就能试听、切换引擎、发布服务。**平时只运行管理页和网关**，游戏启动时预热，使用期间保留模型，最后一位玩家退出后释放显存。
 
-- **任选引擎** · 两种引擎各有地址和 API 密钥，可以同时部署。
-- **按需用显存** · momo 的预热请求会加载模型。客户端退出并且最后一条请求结束后，模型会释放显存。管理页和网关继续在线。
-- **热更新与回滚** · 新版本先试合成，通过后才接新请求。旧请求可以播完，失败的候选版本会被撤下。
-- **两种管理方式** · 用网页完成首次部署和日常管理，也可以全程用命令行。
+## 选择引擎
 
-## 快速开始
+| | GPT-SoVITS v2 | IndexTTS 2.5 |
+| --- | --- | --- |
+| 适合 | 边生成边播、日常短对话 | 完整台词、语气变化 |
+| 参考音 | 管理台需填写录音原话 | 不需要原话 |
+| 输出 | 32 kHz 单声道，声学分块 | 22.05 kHz 单声道，按短句返回 |
+| 表演 | 调整停顿和语速 | 中文情绪向量和时长控制 |
+| 实测安装占用 | 约 11 GiB | 约 13 GiB |
+| 建议空闲显存 | 至少 3 GiB | 至少 6 GiB |
 
-准备一台 **Linux x86_64 GPU 主机**。需要 NVIDIA 驱动支持 CUDA 12.8、可用的用户级 systemd、Python 3.11+、Git、Make、curl、ffmpeg 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。选择一个可写、空间充足的数据目录。热更新时，对应的 GPU 需要能同时容纳两个推理进程。
+两者都有独立的 Python 环境、模型目录和 API 密钥，可以一起安装。中文、英语、日语均可请求，跨语种的读音与相似度受参考音和模型支持影响。单卡空间有限时请轮流使用。表中数值用于规划，长句和并发需要更多空间。建议为单引擎预留 20 GiB 磁盘，双引擎预留 40 GiB。
 
-在 GPU 主机上执行：
+## 三步启动
+
+使用普通用户登录 Linux x86_64 主机。管理服务需要 Git、Make、Bash、Python 3.11+ 和可用的用户级 systemd。推理还需要 NVIDIA GPU、支持 CUDA 12.8 的驱动、curl 和 FFmpeg。无需自己创建 Python 环境或安装 PyTorch。
 
 ```sh
 git clone https://github.com/Momoyeyu/momo-tts.git
@@ -19,48 +25,33 @@ cd momo-tts
 make deploy
 ```
 
-`make deploy` 启动管理服务，默认把数据放在 `~/.local/share/momo-tts-data`。想用另一块盘，可以执行 `make deploy DATA_ROOT=/path/to/data`，也可以在首次配置引擎前从管理页指定。两种引擎会在公共目录下各自创建所需文件夹。
+1. **登录管理页。** 打开命令打印的地址。在主机上私下读取 `~/.config/momo-tts/admin-key`，或用 `make keys` 确认文件位置。管理密钥不要发给游戏或其他人。
+2. **安装和试听。** 检查主机环境，选择引擎并安装。默认自动选卡。要换数据盘，请在首次安装前选择数据目录，或首次部署时使用 `make deploy DATA_ROOT=/path/to/data`。准备一段有使用权的 3–10 秒单声道 PCM16 WAV，保存参考音、验证发布，再点「生成试听」。[管理页使用说明](docs/console.md)
+3. **连接游戏。** 在「接入 momo」复制引擎地址与 API 密钥，粘贴到「设置 → 模型 → 语音合成」。选择同一引擎，上传角色参考音并试听。地址保留 `/gpt` 或 `/index`。[游戏操作指南](https://momoyeyu.github.io/momo/help/voice.html)
 
-部署完成后，终端会给出管理页地址，例如 `http://192.168.1.20:19890`。用能访问这台主机的局域网设备直接打开。在 GPU 主机运行 `cat ~/.config/momo-tts/admin-key` 获取管理员密钥，粘贴到登录框。
+## 命令行
 
-如果机器有多个网口，可以用 `make deploy ADMIN_BIND=192.168.1.20` 选定地址。默认优先选择当前 SSH 会话接入的内网地址，其次尝试默认路由的内网地址。选择 `ADMIN_BIND=loopback` 可让服务只在本机监听。
-
-局域网入口使用 HTTP。需要加密传输时，可将 HTTPS 反向代理的上游设为 `http://127.0.0.1:19890`，保留请求的 `Host`，并运行 `make deploy ADMIN_BIND=loopback ADMIN_ORIGIN=https://console.example.com`。管理页和下方两个合成地址都在同一个 HTTPS 入口。
-
-## 在管理页完成第一次合成
-
-1. 选一个引擎和它要用的 GPU。
-2. 点击 **准备模型**，等待下载和依赖安装完成，再点击 **启动网关**。
-3. 设置一段 3–10 秒、单人录制的单声道 PCM16 WAV 作为部署验证音。GPT-SoVITS 需要填选中的语言和录音原话。
-4. 点击 **发布**，等待试合成通过。页面会显示已部署版本。空闲时模型显示为休眠。
-5. 在 momo 打开「设置 → 模型 → 语音合成」，填入管理页显示的服务地址和对应 API 密钥。上传参考音，再点播放图标试听。
-
-| 引擎 | 服务地址示例 | 合成接口 |
-| --- | --- | --- |
-| IndexTTS 2.5 | `http://192.168.1.20:19890/index` | `POST /v1/audio/speech`，返回 WAV |
-| GPT-SoVITS v2 | `http://192.168.1.20:19890/gpt` | `POST /tts`，支持流式输出 |
-
-管理密钥与合成密钥独立。管理员可以从管理页查看或复制相应引擎的 API 密钥。客户端使用 `Authorization: Bearer <API 密钥>` 访问合成及 `/readyz`。两种引擎的地址和密钥可以分别保存。
-
-## 用命令行管理
+也可用终端完成全部操作。以下示例从管理服务已启动、当前目录有 `voice.wav` 开始。
 
 ```sh
-make configure ENGINE=index GPU=GPU-your-device-uuid
-make prepare ENGINE=index
-make bootstrap ENGINE=index
-make set-reference ENGINE=index REFERENCE=/path/to/reference.wav LANGUAGE=zh
+make doctor
+make install ENGINE=index
+make set-reference ENGINE=index REFERENCE=voice.wav LANGUAGE=zh
 make deploy ENGINE=index
-
-make status ENGINE=index
-make probe ENGINE=index OUTPUT_LANGUAGE=zh
-make restart ENGINE=index
-make rollback ENGINE=index
+make probe ENGINE=index OUTPUT=preview.wav
+make status
 ```
 
-GPT-SoVITS 使用 `ENGINE=gpt`，在 `set-reference` 时附上 `PROMPT='录音原话'`。GPU UUID 可用 `nvidia-smi -L` 查询。两个引擎的合成密钥文件分别为 `~/.config/momo-index/api-key` 和 `~/.config/momo-gpt/api-key`。
+用 `make help` 查看常用命令。另一引擎的完整步骤、GPU 选择与直连 CLI 见[终端部署](docs/operations.md#终端完成首次合成)。
 
-部署参考音只用于探针和发布验证。momo 在实际合成时使用客户端里上传的参考音。选择你有权使用的录音，并查阅两个上游项目的模型许可。[IndexTTS](https://github.com/index-tts/index-tts) · [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS)
+## 网络和维护
 
-### 日常运维
+- **可信局域网**默认提供本机入口和一处私有网卡入口。HTTP 不加密。仅本机使用时执行 `make deploy ADMIN_BIND=loopback`。跨网访问使用[受控 HTTPS 入口](docs/operations.md#首次安装)，请勿把管理端口直接映射到公网。
+- **更新前**先 `make backup`，再用 `git pull --ff-only` 更新项目。用 `make upgrade` 更新管理服务，`make upgrade ENGINE=index` 更新对应引擎。可用 `make rollback` 或 `make rollback ENGINE=index` 回到上一版本。[迁移、恢复与卸载](docs/operations.md#备份与卸载)
+- **遇到问题**先查看管理页「操作记录」和 `make status`，再查[故障排除](docs/operations.md#故障排除)。已有单独的 GPT-SoVITS 容器请参考[兼容部署](docs/gpt-sovits.md)。
 
-`make deploy ENGINE=index` 发布引擎的当前 Git 提交，`restart` 用当前线上版本热重启，`rollback` 切回上一版。更新共享模型或 CUDA/Python 环境时，给对应引擎留出维护窗口。模型下载失败后可重跑 `make prepare`。需要在退出 SSH 或主机重启后保留服务时，请为运行账号启用用户级 systemd linger。
+## 开发与许可
+
+- [语音协议、参考音、流式播放和取消](docs/api.md)
+- [目录分工、开发与测试](CONTRIBUTING.md) · [实机性能与听评](docs/testing.md)
+- 本仓库原创代码采用 [MIT](LICENSE)。使用前请阅读 [IndexTTS 模型使用许可及第三方声明](THIRD_PARTY_NOTICES.md)。上游代码、模型、字典及录音各有适用条款。本项目不附带角色音色或参考录音。

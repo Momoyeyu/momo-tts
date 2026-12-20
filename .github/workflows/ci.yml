@@ -1,0 +1,54 @@
+name: Voice service
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  service:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - run: python -m pip install -e ".[test,browser]" ruff==0.17.7
+      - name: Validate source, console and command entry points
+        run: |
+          ruff check src tests
+          ruff format --check src tests
+          node --check web/admin.js
+          node --check web/preview.js
+          for path in deploy/systemd/{console-run,run} src/momo_tts/engines/*/{prepare,run-worker}; do bash -n "$path"; done
+          sh -n scripts/momo-tts
+          make help
+          ./scripts/momo-tts --help
+          python -m pip check
+      - run: python -m playwright install --with-deps chromium
+      - name: Unit tests, integration and isolated browser flows
+        env:
+          MOMO_TEST_CONSOLE_UI: "1"
+        run: python -m pytest -q -rs --tb=short
+
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the standalone GPT-SoVITS deployment
+        run: |
+          TTS_API_KEY="$(openssl rand -hex 32)" docker compose -f deploy/containers/compose.yaml config --quiet
+          docker build --target contract-test -f deploy/containers/gpt-sovits.Dockerfile -t momo-tts-contract .
