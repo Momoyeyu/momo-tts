@@ -165,7 +165,7 @@ def create_app(
                 except Exception as error:
                     logger.exception("TTS initialization failed")
                     engine.state = "failed"
-                    engine.error = f"{type(error).__name__}: {error}"
+                    engine.error = type(error).__name__
 
             task = asyncio.create_task(load())
         try:

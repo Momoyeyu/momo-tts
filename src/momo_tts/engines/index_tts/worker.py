@@ -18,7 +18,7 @@ from ...audio.scratch import ReferenceFiles
 from ...contracts.http import authorize, read_body
 from ...contracts.protocol import MAX_REFERENCE, MAX_WAV, read_key
 from ...contracts.speech import Intent
-from .profile import controls
+from .delivery import controls
 
 LOG = logging.getLogger(__name__)
 AUDIO_SUFFIXES = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac"}

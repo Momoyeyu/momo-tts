@@ -7,7 +7,6 @@ port=${1:-}
 : "${MOMO_TTS_DATA:?Set the absolute GPT-SoVITS data directory}"
 : "${MOMO_TTS_KEY_FILE:?Set the private GPT-SoVITS API key file}"
 : "${CUDA_VISIBLE_DEVICES:?Choose the GPU for GPT-SoVITS}"
-source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 export MOMO_TTS_WORKER_PORT="$port"
 export MOMO_TTS_UPSTREAM="${MOMO_TTS_UPSTREAM:-$HOME/.local/share/momo-tts-gpt/upstream}"
@@ -21,7 +20,7 @@ export TORCH_HOME="$MOMO_TTS_DATA/cache/torch"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$TTS_TEMP_DIR"
 export PYTHONPATH="$MOMO_TTS_SOURCE/src"
-cd "$source_dir"
-exec "$MOMO_TTS_DATA/venv/bin/python" -m uvicorn momo_tts.engines.gpt_sovits.worker:production_app --factory \
+cd "$MOMO_TTS_DATA"
+exec "$MOMO_TTS_DATA/venv/bin/python" -P -m uvicorn momo_tts.engines.gpt_sovits.worker:production_app --factory \
     --host 127.0.0.1 --port "$port" --workers 1 --limit-concurrency 8 \
     --timeout-graceful-shutdown 90 --no-access-log

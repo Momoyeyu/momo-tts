@@ -9,8 +9,8 @@ from momo_tts.audio.phrases import phrases, speakable
 from momo_tts.audio.reference import Voice, VoiceRegistry, transcript_language
 from momo_tts.audio.scratch import ReferenceFiles
 from momo_tts.contracts.speech import Intent, SpeechError, SpeechRequest
-from momo_tts.engines.gpt_sovits.profile import payload
-from momo_tts.engines.index_tts.profile import controls
+from momo_tts.engines.gpt_sovits.delivery import payload
+from momo_tts.engines.index_tts.delivery import controls
 
 
 def test_pronunciations_are_bounded_to_words_and_do_not_mutate_identifiers():
@@ -65,7 +65,7 @@ def test_feature_cache_identity_lasts_only_inside_one_worker(tmp_path):
         assert restarted != first
 
 
-def test_expressive_profiles_are_advisory_not_model_controls():
+def test_expression_intents_are_advisory_not_model_controls():
     night = Intent(scene="night")
     assert controls(night, "zh")["duration_factor"] > controls(Intent(), "zh")["duration_factor"]
     assert "emo_vector" in controls(night, "zh")

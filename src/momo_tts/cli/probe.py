@@ -37,17 +37,27 @@ def remote_status(port, key):
         with request(port, "/readyz", key) as response:
             value = json.load(response)
             return value if isinstance(value, dict) else {}
+    except urllib.error.HTTPError as exc:
+        if exc.code == 503:
+            try:
+                data = json.loads(exc.read(4096))
+                if isinstance(data, dict) and data.get("status") == "failed":
+                    return {"ready": False, "status": "failed"}
+            except ValueError:
+                pass
+        return {}
     except (OSError, ValueError):
         return {}
 
 
-def ready(port, key):
-    return remote_status(port, key).get("ready") is True
-
-
 def wait_ready(port, key, seconds=0):
     deadline = time.monotonic() + seconds
-    while not ready(port, key):
+    while True:
+        health = remote_status(port, key)
+        if health.get("ready") is True:
+            return
+        if health.get("status") == "failed":
+            raise RuntimeError("Worker initialization failed. Check make logs before retrying.")
         if time.monotonic() >= deadline:
             raise RuntimeError("Inference worker did not become ready")
         time.sleep(1)

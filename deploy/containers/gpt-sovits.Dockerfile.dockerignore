@@ -6,7 +6,7 @@
 !src/momo_tts/engines/gpt_sovits/*.lock
 !src/momo_tts/engines/gpt_sovits/resources.lock.json
 !src/momo_tts/engines/index_tts/__init__.py
-!src/momo_tts/engines/index_tts/profile.py
+!src/momo_tts/engines/index_tts/delivery.py
 !src/momo_tts/contracts/*.py
 !src/momo_tts/audio/*.py
 !tests/gpt_sovits/*.py
