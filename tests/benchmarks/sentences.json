@@ -1,0 +1,70 @@
+[
+  {
+    "language": "zh",
+    "text": "今天过得怎么样？"
+  },
+  {
+    "language": "zh",
+    "text": "还记得周六的约定吗？当然啦，我们一起坐船去看海。"
+  },
+  {
+    "language": "zh",
+    "text": "走呀，趁现在还没下雨。你带伞，我带好心情。",
+    "intent": {
+      "mood": "bright",
+      "scene": "day"
+    }
+  },
+  {
+    "language": "zh",
+    "text": "还没睡呀？那，今天剩下的几分钟，就留给我们俩吧。",
+    "intent": {
+      "mood": "quiet",
+      "scene": "night"
+    }
+  },
+  {
+    "language": "zh",
+    "text": "嗯，我在呢。你慢慢说，我听着。",
+    "intent": {
+      "mood": "comfort"
+    }
+  },
+  {
+    "language": "zh",
+    "text": "Hi，我是 Lili。",
+    "pronunciations": {
+      "Lili": "莉莉"
+    },
+    "intent": {
+      "scene": "intro"
+    }
+  },
+  {
+    "language": "zh",
+    "text": "好呀！",
+    "intent": {
+      "mood": "bright"
+    }
+  },
+  {
+    "language": "zh",
+    "text": "明早九点半，我提醒你。"
+  },
+  {
+    "language": "zh",
+    "text": "我记得呀。上次你说，想去海边听一听浪的声音。"
+  },
+  {
+    "language": "zh",
+    "text": "今天写了一个 Python 程序，结果算出来是三点一四。"
+  },
+  {
+    "language": "en",
+    "text": "Hi! How was your day?"
+  },
+  {
+    "language": "ja",
+    "text": "おかえり。今日は楽しかった？"
+  }
+]

@@ -10,7 +10,7 @@ from momo_tts.audio.reference import Voice, VoiceRegistry, transcript_language
 from momo_tts.audio.scratch import ReferenceFiles
 from momo_tts.contracts.speech import Intent, SpeechError, SpeechRequest
 from momo_tts.engines.gpt_sovits.delivery import payload
-from momo_tts.engines.index_tts.delivery import controls
+from momo_tts.engines.index_tts.delivery import controls, segments
 
 
 def test_pronunciations_are_bounded_to_words_and_do_not_mutate_identifiers():
@@ -105,3 +105,13 @@ async def test_non_audio_never_reaches_a_pcm_consumer(data):
     with pytest.raises(SpeechError):
         async for _ in pcm_blocks(source()):
             pytest.fail("unexpected audio")
+
+
+def test_index_keeps_a_question_and_its_short_answer_in_the_same_pass():
+    line = "星期六要不要一起出门？我知道一家新开的面包店。"
+    assert segments(line, "zh") == [line]
+    longer = line * 7
+    parts = segments(longer, "zh")
+    assert len(parts) > 1
+    assert all(len(piece) <= 40 for piece in parts)
+    assert "".join(parts) == longer

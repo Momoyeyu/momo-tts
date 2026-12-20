@@ -36,6 +36,8 @@ def load_engine():
     import torch
     from indextts.infer_v2_5 import IndexTTS2
 
+    from .acoustics import prepare
+
     # The selected device is exposed by CUDA_VISIBLE_DEVICES in the per-engine unit.
     device = torch.device("cuda", torch.cuda.current_device())
     if torch.cuda.get_device_capability(device)[0] >= 8:
@@ -49,7 +51,7 @@ def load_engine():
         use_bf16=torch.cuda.is_bf16_supported(),
         use_cuda_kernel=False,
     )
-    return torch.inference_mode()(model.infer)
+    return prepare(model)
 
 
 def render(engine, speech: Speech, suffix: str, reference: bytes, files: ReferenceFiles) -> bytes:

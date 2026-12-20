@@ -9,6 +9,7 @@ import os
 import shutil
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -55,15 +56,19 @@ def fetch_resource(url, path):
         mirror = url.replace(base, "https://hf-mirror.com", 1)
         choices = [url.replace(base, configured, 1)] if configured else [url, mirror]
     # Only public, pinned resources are mirrored. Never forward credentials or recordings.
-    for index, candidate in enumerate(choices):
+    # Release archives can briefly return 5xx errors at the CDN. Retry a
+    # bounded number of times without losing previously verified files.
+    attempts = choices + [choices[-1], choices[-1]]
+    for index, candidate in enumerate(attempts):
         request = urllib.request.Request(candidate, headers={"User-Agent": "momo-tts-resource-setup/1"})
         try:
             with urllib.request.urlopen(request, timeout=25) as response, path.open("wb") as output:
                 shutil.copyfileobj(response, output, length=1024 * 1024)
             return
         except OSError:
-            if index + 1 == len(choices):
+            if index + 1 == len(attempts):
                 raise
+            time.sleep(1 << index)
 
 
 def receipt_path(root, entry):

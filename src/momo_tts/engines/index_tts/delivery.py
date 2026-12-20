@@ -33,7 +33,19 @@ def controls(intent: Intent, language: str):
 
 
 def segments(text: str, language: str):
-    return phrases(text, 118, 60) if language == "en" else phrases(text, 40, 16)
+    # Index produces one acoustic block per request. Splitting a short answer
+    # at its first question mark starts a new decoder pass and starves playback.
+    # Keep the whole spoken thought together, including the change in inflection.
+    limit = 112 if language == "en" else 40
+    parts = phrases(text, limit, limit)
+    groups: list[str] = []
+    for part in parts:
+        join = " " if language == "en" else ""
+        if groups and len(groups[-1]) + len(join) + len(part) <= limit:
+            groups[-1] += join + part
+        else:
+            groups.append(part)
+    return groups
 
 
 def payload(query: SpeechRequest, voice: Voice, text: str):

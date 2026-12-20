@@ -53,7 +53,18 @@ def maintenance(installation, settings):
             if not health or health.get("sessions", 0):
                 raise RuntimeError("Gateway is busy or unreachable. Retry after the last client disconnects.")
         for slot in installation.endpoint.slots:
-            stack.enter_context(operation_lock(installation.state / f"{slot}.lock"))
+            # The idle sweeper also takes the slot lock as a worker exits.
+            # A real stream already holds the admission guard above. Give only
+            # retirement a bounded grace period without forcing any worker down.
+            deadline = time.monotonic() + 3
+            while True:
+                try:
+                    stack.enter_context(operation_lock(installation.state / f"{slot}.lock"))
+                    break
+                except RuntimeError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.1)
         yield
 
 
