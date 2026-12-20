@@ -234,3 +234,14 @@ def test_upgrade_can_still_use_previous_gpt_slot(tmp_path):
     (tmp_path / "slots" / ENGINES["gpt"].slots[0] / "src/momo_tts").rmdir()
     with TestClient(app, headers=AUTH) as client:
         assert client.post("/v1/speech", json=query(register(client))).status_code == 200
+
+
+def test_silent_inference_never_commits_an_audio_response(tmp_path):
+    def worker(_):
+        return httpx.Response(200, content=wav(b"\x01\x00" * 48000))
+
+    app = setup(tmp_path, "gpt", worker)
+    with TestClient(app, headers=AUTH) as client:
+        result = client.post("/v1/speech", json=query(register(client)))
+        assert result.status_code == 502
+        assert result.json()["error"]["code"] == "synthesis_failed"

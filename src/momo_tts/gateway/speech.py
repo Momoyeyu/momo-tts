@@ -10,6 +10,7 @@ import httpx
 from fastapi import HTTPException
 from starlette.responses import JSONResponse, Response
 
+from ..audio.pauses import Pauses
 from ..audio.pcm import pcm_blocks
 from ..audio.phrases import speakable
 from ..contracts.protocol import MAX_WAV, PROTOCOL
@@ -49,6 +50,7 @@ async def synthesize(state, query, voice):
     pieces = profile.segments(text, query.language)
     total = 0
     rate = None
+    pauses = None
     with ExitStack() as lease:
         slot = await pin(lease, state, state.endpoint)
         if state.residency:
@@ -75,8 +77,13 @@ async def synthesize(state, query, voice):
                     if total > MAX_WAV or (rate is not None and rate != hz):
                         raise SpeechError(502, "synthesis_failed", "Inconsistent worker response")
                     rate = hz
-                    yield rate, chunk
-    if not total:
+                    if pauses is None:
+                        pauses = Pauses(hz)
+                    if audible := pauses.feed(chunk):
+                        yield rate, audible
+        if pauses is not None and (tail := pauses.feed(b"", final=True)):
+            yield rate, tail
+    if not pauses or not pauses.heard:
         raise SpeechError(502, "synthesis_failed", "Empty worker response")
 
 

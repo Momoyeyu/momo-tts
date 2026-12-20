@@ -17,7 +17,12 @@ export XDG_CACHE_HOME="$MOMO_TTS_DATA/cache"
 export TRITON_CACHE_DIR="$MOMO_TTS_DATA/cache/triton"
 export TORCHINDUCTOR_CACHE_DIR="$MOMO_TTS_DATA/cache/inductor"
 export TORCH_HOME="$MOMO_TTS_DATA/cache/torch"
-export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
+# Reuse imports across worker restarts without modifying release snapshots
+# or mixing the two Python environments.
+unset PYTHONDONTWRITEBYTECODE
+export PYTHONPYCACHEPREFIX="$MOMO_TTS_DATA/cache/pyc"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-4} MKL_NUM_THREADS=${MKL_NUM_THREADS:-4}
 mkdir -p "$TTS_TEMP_DIR"
 export PYTHONPATH="$MOMO_TTS_SOURCE/src"
 cd "$MOMO_TTS_DATA"

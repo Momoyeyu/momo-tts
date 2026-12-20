@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 
+from momo_tts.audio.pauses import Pauses
 from momo_tts.audio.pcm import pcm_blocks
 from momo_tts.audio.phrases import phrases, speakable
 from momo_tts.audio.reference import Voice, VoiceRegistry, transcript_language
@@ -115,3 +116,31 @@ def test_index_keeps_a_question_and_its_short_answer_in_the_same_pass():
     assert len(parts) > 1
     assert all(len(piece) <= 40 for piece in parts)
     assert "".join(parts) == longer
+
+
+@pytest.mark.parametrize("rate", [22050, 24000, 32000, 44100, 48000])
+def test_only_extreme_silence_is_shortened_across_network_packets(rate):
+    voice = struct.pack("<hh", -26, 28) * (rate // 2)
+    quiet = struct.pack("<hh", -15, 15)
+    natural = voice + quiet * (rate // 4) + voice
+    stalled = voice + quiet * (rate * 4) + voice
+
+    def render(audio, size):
+        trim = Pauses(rate)
+        chunks = [trim.feed(audio[i : i + size]) for i in range(0, len(audio), size)]
+        return b"".join(chunks) + trim.feed(b"", final=True)
+
+    assert render(natural, 144) == natural
+    result = render(stalled, len(stalled))
+    assert render(stalled, 138) == result
+    assert result.startswith(voice) and result.endswith(voice)
+    gap = (len(result) - 2 * len(voice)) / (2 * rate)
+    assert 0.85 <= gap <= 0.871
+
+
+def test_long_leading_silence_never_delivers_fake_first_pcm_or_loses_the_attack():
+    pauses = Pauses(32000)
+    assert not pauses.feed(b"\x00\x00" * 64000)
+    attack = b"\x3f\x00" * 481
+    assert pauses.feed(attack) + pauses.feed(b"", final=True) == b"\x00\x00" * 2560 + attack
+    assert pauses.heard
