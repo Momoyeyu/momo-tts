@@ -22,6 +22,9 @@ class AcousticDecoder(torch.nn.Module):
 
 def prepare(model):
     if torch.cuda.is_bf16_supported():
+        from .semantic import accelerate
+
+        accelerate(model)
         stages = model.s2mel.models
         stages["cfm"] = AcousticDecoder(stages["cfm"]).eval()
     return torch.inference_mode()(model.infer)
