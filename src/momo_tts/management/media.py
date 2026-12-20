@@ -14,7 +14,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 
-from momo_tts.contracts.protocol import MAX_REFERENCE, MAX_WAV
+from momo_tts.contracts.protocol import AUDITION, MAX_REFERENCE, MAX_WAV
 
 
 def private_key(path: Path) -> bytes:
@@ -84,7 +84,7 @@ def reference(raw: bytes, engine: str) -> tuple[bytes, dict]:
 
 
 def preview_input(data: dict) -> dict:
-    text = data.get("text", "Hi，我是 momo")
+    text = data.get("text", AUDITION["text"])
     language = data.get("language", "zh")
     if (
         set(data) - {"text", "language"}
@@ -94,6 +94,8 @@ def preview_input(data: dict) -> dict:
         or language not in ("zh", "en", "ja")
     ):
         raise HTTPException(422, "请选择语言，并输入 1–200 字的单行试听台词。")
+    if "text" not in data and language == AUDITION["language"]:
+        return AUDITION.copy()
     return {"text": text.strip(), "language": language}
 
 

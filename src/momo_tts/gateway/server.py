@@ -12,7 +12,7 @@ from starlette.responses import StreamingResponse
 
 from ..audio.reference import VoiceRegistry
 from ..contracts.http import authorize, read_body
-from ..contracts.protocol import ENGINES, MAX_WAV, read_key
+from ..contracts.protocol import ENGINES, MAX_WAV, PROTOCOL, read_key
 from .admission import active_slot, admission, pin
 from .residency import SESSION_TTL, Residency
 from .routes import attach_v1
@@ -130,6 +130,7 @@ def create_app(state_directory=None, key=None, transport=None, engine=None, resi
             return Response(
                 json.dumps(
                     {
+                        "protocol": PROTOCOL,
                         "ready": configured,
                         "resident": configured and await residency.loaded(slot),
                         "sessions": residency.session_count(),

@@ -26,7 +26,10 @@ def payload(query: SpeechRequest, voice: Voice, text: str):
     # Do not force a short foreign greeting into its own inference when the
     # model can carry it into the following sentence. A separate pass often
     # produced only a breath on short English lines with a cross-language voice.
-    single = query.language == "en" and len(text) <= 72
+    # A small nucleus avoids the spurious syllables and omissions heard on
+    # short replies. Use the original clause boundaries for longer speech.
+    single = (query.language == "en" and len(text) <= 72) or len(text) <= 10
+    sampling = (5, 0.90, 0.77) if single else (8, 0.90, 0.87)
     return {
         "text": text,
         "text_lang": query.language,
@@ -38,6 +41,9 @@ def payload(query: SpeechRequest, voice: Voice, text: str):
         "streaming_mode": 2,
         "text_split_method": "cut0" if single else "cut5",
         "parallel_infer": True,
+        "top_k": sampling[0],
+        "top_p": sampling[1],
+        "temperature": sampling[2],
         "speed_factor": round(speed, 3),
         "fragment_interval": breath,
     }

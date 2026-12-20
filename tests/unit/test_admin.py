@@ -592,7 +592,10 @@ class AdminTest(unittest.TestCase):
                 self.assertEqual(response.content, rendered.getvalue())
             for data in ({"text": ""}, {"text": "x" * 201}, {"file": "anywhere"}, {"language": "xx"}):
                 self.assertEqual(client.post("/api/index/preview", headers=AUTH, json=data).status_code, 422)
-            self.assertEqual(inputs, [{"text": "Hi，我是 momo", "language": "zh"}, payload])
+            self.assertEqual(
+                inputs,
+                [{"text": "Hi，我是 momo", "language": "zh", "pronunciations": {"momo": "默默"}}, payload],
+            )
             self.assertEqual(list((self.directory / "state").iterdir()), [])
 
     def test_v1_rejects_the_admin_key_without_sending_it_to_any_gateway(self):

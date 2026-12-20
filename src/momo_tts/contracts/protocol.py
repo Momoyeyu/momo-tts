@@ -6,6 +6,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 PROTOCOL = "momo-tts/v1"
+# This example belongs to the audition UI. Engines receive only a regular
+# request and a client-supplied pronunciation dictionary.
+AUDITION = {"text": "Hi，我是 momo", "language": "zh", "pronunciations": {"momo": "默默"}}
 MAX_REFERENCE = 10 * 1024 * 1024
 MAX_WAV = 32 * 1024 * 1024
 

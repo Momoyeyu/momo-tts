@@ -568,7 +568,10 @@ get("reference-form").onsubmit = event => {
 get("preview-form").onsubmit = event => {
   event.preventDefault();
   const input = new FormData(event.currentTarget);
-  void perform("preview", {text:get("preview-text").value.trim(), language:input.get("preview-language")});
+  const script = get("preview-text");
+  const preview = {language:input.get("preview-language")};
+  if (script.value !== script.defaultValue) preview.text = script.value.trim();
+  void perform("preview", preview);
 };
 
 async function copy(value) {

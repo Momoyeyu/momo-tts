@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 import wave
+from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -110,6 +111,53 @@ class TestProbeAndProgress(unittest.TestCase):
                     data = request.call_args.args[3]
                     self.assertEqual(data["text" if engine == "gpt" else "input"], "Hi，我是 momo")
                     self.assertTrue(target.is_file())
+
+    def test_v1_preview_uses_the_game_route_and_releases_its_private_handle(self):
+        wave_data = wave_bytes(1)
+        api = {"ready": True, "protocol": "momo-tts/v1"}
+
+        def stream(raw):
+            body = io.BytesIO(raw)
+            body.headers = Message()
+            body.headers["X-Sample-Rate"] = "8000"
+            body.headers["X-Momo-Protocol"] = api["protocol"]
+            body.headers["Content-Type"] = "audio/pcm"
+            return body
+
+        for raw in (wave_data[44:], b"bad"):
+            target = self.root / "sample.wav"
+            os.environ.update(OUTPUT=str(target))
+            if target.exists():
+                target.unlink()
+            with (
+                patch.object(probe, "wait_ready", return_value=api),
+                patch.object(
+                    probe,
+                    "request",
+                    side_effect=[
+                        io.BytesIO(b'{"reference_id":"voice_1"}'),
+                        stream(raw),
+                        io.BytesIO(),
+                    ],
+                ) as call,
+            ):
+                if raw == b"bad":
+                    with self.assertRaisesRegex(RuntimeError, "Invalid PCM"):
+                        probe.preview("gpt", self.settings)
+                    self.assertFalse(target.exists())
+                else:
+                    probe.preview("gpt", self.settings)
+                    self.assertEqual(target.read_bytes(), wave_data)
+            ref, speech, forget = call.call_args_list
+            self.assertEqual(ref.args[1], "/v1/references")
+            self.assertEqual(ref.args[3]["transcript"], "sample")
+            self.assertEqual(speech.args[1], "/v1/speech")
+            self.assertEqual(speech.args[3]["intent"], {"scene": "preview"})
+            self.assertEqual(speech.args[3]["reference_id"], "voice_1")
+            self.assertEqual(speech.args[3]["pronunciations"], {"momo": "默默"})
+            self.assertNotIn("audio_base64", speech.args[3])
+            self.assertEqual(forget.args[1], "/v1/references/voice_1")
+            self.assertEqual(forget.kwargs["method"], "DELETE")
 
     def test_invalid_or_silent_speech_is_never_exported(self):
         path = self.root / "silent.wav"
