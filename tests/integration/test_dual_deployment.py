@@ -48,6 +48,60 @@ class TestDualGateway(unittest.TestCase):
 
 
 class TestResidency(unittest.IsolatedAsyncioTestCase):
+    async def test_cold_start_waits_for_vram_and_releases_the_deployment_lock(self):
+        import os
+        from unittest.mock import AsyncMock, patch
+        from uuid import uuid4
+
+        from fastapi import HTTPException
+
+        from momo_tts.core.storage import operation_lock
+        from momo_tts.gateway import residency as resident
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            uuid = "GPU-" + str(uuid4())
+            busy = {"uuid": uuid, "total_mib": 8192, "free_mib": 2048}
+            free = {**busy, "free_mib": 6800}
+            slot = ENGINES["index"].slots[0]
+            service = resident.Residency("index", folder, b"fixture", None)
+            service.loaded = AsyncMock(return_value=False)
+            service.command = AsyncMock(side_effect=lambda op, _: int(op == "is-active"))
+            with (
+                patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": uuid}),
+                patch.object(resident, "manager_state", return_value=folder),
+                patch.object(resident, "GPU_GRACE", 0),
+                patch.object(resident, "select_gpu", return_value=busy) as get_device,
+            ):
+                with self.assertRaises(HTTPException) as caught:
+                    await service.ensure(slot)
+                self.assertEqual(caught.exception.status_code, 429)
+                service.command.assert_awaited_once_with("is-active", slot)
+                get_device.return_value = free
+                with operation_lock(folder / f"gpu-{uuid}.lock"), self.assertRaises(HTTPException) as blocked:
+                    await service.ensure(slot)
+                self.assertEqual(blocked.exception.status_code, 429)
+                service.loaded.side_effect = [False, True, True]
+                await service.ensure(slot)
+                service.command.assert_awaited_with("start", slot)
+                get_device.reset_mock()
+                await service.ensure(slot)
+                get_device.assert_not_called()
+                with operation_lock(folder / f"gpu-{uuid}.lock"):
+                    pass
+
+    async def test_worker_loading_is_not_mistaken_for_a_busy_gpu(self):
+        from unittest.mock import AsyncMock
+
+        from momo_tts.gateway.residency import Residency
+
+        service = Residency("index", None, b"fixture", None)
+        service.loaded = AsyncMock(side_effect=[False, True])
+        service.command = AsyncMock(return_value=0)
+        service._reserve = AsyncMock()
+        await service.ensure(ENGINES["index"].slots[0])
+        service._reserve.assert_not_awaited()
+
     async def test_idle_retirement_waits_for_sessions_and_streams(self):
         from unittest.mock import AsyncMock
         from uuid import uuid4

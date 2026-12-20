@@ -93,6 +93,14 @@ class TestDeployment(unittest.TestCase):
         self.assertEqual(self.install.revision(self.install.active_slot()), self.current)
         self.assertEqual(self.rollback.read_text().strip(), self.candidate)
 
+    def test_candidate_cannot_start_on_a_saturated_device(self):
+        self.card.update(free_mib=1024, total_mib=8192)
+        with self.assertRaisesRegex(RuntimeError, "Insufficient free GPU"):
+            self.install.switch("deploy", self.settings)
+        self.speech.assert_not_called()
+        self.assertEqual(self.install.revision(self.spare), self.previous)
+        self.assertEqual(self.install.active_slot(), self.live)
+
     def test_low_memory_never_kills_sessions_or_streams(self):
         self.card.update(free_mib=4096, total_mib=8192)
         self.health.return_value = {"sessions": 1}

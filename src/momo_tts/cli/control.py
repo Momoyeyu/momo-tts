@@ -13,7 +13,7 @@ from contextlib import ExitStack, nullcontext, suppress
 from pathlib import Path
 
 from momo_tts.contracts.protocol import ENGINES, read_key
-from momo_tts.core.hardware import diagnostics, gpu_choices, host_path, select_gpu
+from momo_tts.core.hardware import diagnostics, gpu_choices, has_startup_space, host_path, select_gpu
 from momo_tts.core.runtime import (
     DEPLOY,
     SOURCE,
@@ -421,6 +421,8 @@ class Installation:
             with maintenance(self, settings) if limited and previous else nullcontext():
                 if limited and previous and active(self.worker(previous)):
                     systemctl("stop", self.worker(previous))
+                if not has_startup_space(self.name, select_gpu(gpu["uuid"])):
+                    raise RuntimeError("Insufficient free GPU memory. Retry once the GPU is idle.")
                 self.point(candidate, target)
                 try:
                     self.progress.update("starting")

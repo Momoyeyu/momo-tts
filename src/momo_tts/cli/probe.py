@@ -225,6 +225,8 @@ def preview(name, settings):
         try:
             audio = audition(port, key, reference, script)
         except urllib.error.HTTPError as error:
+            if error.code == 429:
+                raise RuntimeError("Gateway is busy. Check free GPU memory and retry.") from None
             raise RuntimeError(f"Voice preview failed (HTTP {error.code})") from None
     else:
         audio = synthesize(name, port, key, reference, language, text)

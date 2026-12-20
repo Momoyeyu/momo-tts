@@ -57,7 +57,13 @@ STATUS_FIELDS = {
 # Retain an actionable failure class, never process output or user data.
 DIAGNOSTICS = {
     "busy": (b"gateway is busy", b"conflicting operation", b"environment in use"),
-    "gpu": (b"no nvidia gpu", b"gpu is unavailable", b"cuda out of memory", b"outofmemoryerror"),
+    "gpu": (
+        b"no nvidia gpu",
+        b"gpu is unavailable",
+        b"cuda out of memory",
+        b"insufficient free gpu",
+        b"outofmemoryerror",
+    ),
     "disk": (b"no space left on device", b"disk quota", b"read-only file system"),
     "permission": (b"permission denied", b"must be writable"),
     "network": (

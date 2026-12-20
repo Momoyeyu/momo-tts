@@ -2,13 +2,19 @@
 
 import asyncio
 import fcntl
+import os
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from uuid import UUID
 
 import httpx
 from fastapi import HTTPException
 
+from ..core.hardware import has_startup_space, select_gpu
+from ..core.runtime import manager_state
+from ..core.storage import operation_lock
+
+GPU_GRACE = 8
 SESSION_TTL = 45
 IDLE_TTL = 12
 
@@ -69,16 +75,50 @@ class Residency:
         except (httpx.HTTPError, ValueError):
             return False
 
+    async def _reserve(self, stack):
+        # Use the same per-device lock as a release switch. A warm request
+        # skips both the lock and nvidia-smi. Only cold starts compete here.
+        requested = os.environ.get("CUDA_VISIBLE_DEVICES")
+        if not requested:
+            return
+        deadline = time.monotonic() + GPU_GRACE
+        locked = False
+        while True:
+            try:
+                gpu = await asyncio.to_thread(select_gpu, requested)
+            except RuntimeError as exc:
+                raise HTTPException(503, "Configured GPU is unavailable") from exc
+            if not locked:
+                path = manager_state() / f"gpu-{gpu['uuid']}.lock"
+                try:
+                    stack.enter_context(operation_lock(path))
+                    locked = True
+                except RuntimeError:
+                    pass
+                if locked:
+                    # A peer could have just finished loading after our reading.
+                    continue
+            if locked and has_startup_space(self.engine, gpu):
+                return
+            if time.monotonic() >= deadline:
+                raise HTTPException(429, "Insufficient free GPU memory or concurrent startup")
+            await asyncio.sleep(0.4)
+
     async def _wake(self, slot):
         if await self.loaded(slot):
             return
-        if await self.command("start", slot):
-            raise HTTPException(503, "Unable to start the inference worker")
-        deadline = time.monotonic() + 105
-        while not await self.loaded(slot):
-            if time.monotonic() >= deadline:
-                raise HTTPException(503, "Inference worker failed to warm up")
-            await asyncio.sleep(0.5)
+        with ExitStack() as guard:
+            # A detached startup owns the memory it already allocated.
+            # Reattach to that process instead of counting it twice.
+            if await self.command("is-active", slot):
+                await self._reserve(guard)
+                if await self.command("start", slot):
+                    raise HTTPException(503, "Unable to start the inference worker")
+            deadline = time.monotonic() + 105
+            while not await self.loaded(slot):
+                if time.monotonic() >= deadline:
+                    raise HTTPException(503, "Inference worker failed to warm up")
+                await asyncio.sleep(0.5)
 
     async def ensure(self, slot):
         self.used()

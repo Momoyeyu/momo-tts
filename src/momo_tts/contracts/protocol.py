@@ -20,11 +20,12 @@ class Endpoint:
     speech: str
     module: str
     label: str
+    startup_mib: int
 
 
 ENGINES = {
-    "index": Endpoint("19880", ("19881", "19882"), "/v1/audio/speech", "index_tts", "IndexTTS 2.5"),
-    "gpt": Endpoint("19884", ("19885", "19886"), "/tts", "gpt_sovits", "GPT-SoVITS v2"),
+    "index": Endpoint("19880", ("19881", "19882"), "/v1/audio/speech", "index_tts", "IndexTTS 2.5", 5504),
+    "gpt": Endpoint("19884", ("19885", "19886"), "/tts", "gpt_sovits", "GPT-SoVITS v2", 2560),
 }
 
 

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ..contracts.protocol import ENGINES
 from .storage import DataLayout
 
 
@@ -78,6 +79,16 @@ def select_gpu(requested="", devices=None):
         devices,
         key=lambda d: (d["free_mib"] if d["free_mib"] is not None else -1, d["total_mib"] or 0, -d["index"]),
     )
+
+
+def has_startup_space(engine: str, gpu: dict) -> bool:
+    """Detect a busy card, not a minimum hardware spec. A smaller idle card
+    can still use an upstream low-memory path. Some drivers omit counters."""
+    free, total = gpu.get("free_mib"), gpu.get("total_mib")
+    if free is None:
+        return True
+    expected = ENGINES[engine].startup_mib
+    return free >= (min(expected, int(0.90 * total)) if total else expected)
 
 
 def user_manager_ready():
