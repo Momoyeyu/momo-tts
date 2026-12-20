@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export MOMO_TTS_ENGINE="${MOMO_TTS_ENGINE:-index}"
+export MOMO_TTS_STATE="${MOMO_TTS_STATE:-${MOMO_INDEX_STATE:-}}"
+export MOMO_TTS_DATA="${MOMO_TTS_DATA:-${MOMO_INDEX_DATA:-}}"
+export MOMO_TTS_KEY_FILE="${MOMO_TTS_KEY_FILE:-${MOMO_INDEX_KEY_FILE:-}}"
+export PATH="$HOME/.local/share/momo-tts/tools/bin:$HOME/.local/bin:$PATH:/usr/local/bin:/usr/lib/wsl/lib"
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+
+case "$1" in
+    gateway)
+        runtime=$(cd -- "$MOMO_TTS_STATE/gateway-current" && pwd -P)
+        export PYTHONPATH="$runtime/src"
+        exec "$runtime/env/bin/python" -P -m uvicorn momo_tts.gateway.server:create_app \
+            --factory --host 127.0.0.1 --port "$2" --limit-concurrency 24 --no-access-log
+        ;;
+    worker)
+        export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+        release=$(cd -- "$MOMO_TTS_STATE/slots/$2" && pwd -P)
+        export MOMO_TTS_SOURCE="$release" PYTHONPATH="$release/src"
+        script="$release/src/momo_tts/engines/@MODULE@/run-worker"
+        if [[ -f "$script" ]]; then
+            exec bash "$script" "$2"
+        fi
+        # A rollback can still point to a pre-src release. Keep this dispatch
+        # confined to immutable old releases and never reinterpret a broken new one.
+        if [[ ! -d "$release/src/momo_tts" ]]; then
+            if [[ "$MOMO_TTS_ENGINE" = gpt && -f "$release/gpt-sovits/run-worker" ]]; then
+                exec bash "$release/gpt-sovits/run-worker" "$2"
+            elif [[ "$MOMO_TTS_ENGINE" = index && -f "$release/momo_tts/worker.py" ]]; then
+                export PYTHONPATH="$release:$MOMO_TTS_STATE/upstream"
+                cd "$MOMO_TTS_DATA"
+                exec "$MOMO_TTS_DATA/venv/bin/python" -m uvicorn momo_tts.worker:create_app \
+                    --factory --host 127.0.0.1 --port "$2" --limit-concurrency 12 \
+                    --timeout-graceful-shutdown 135 --no-access-log
+            fi
+        fi
+        printf '%s\n' 'Release has no worker entry point' >&2
+        exit 1
+        ;;
+    *) exit 2 ;;
+esac

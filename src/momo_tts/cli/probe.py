@@ -1,0 +1,156 @@
+import base64
+import io
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+import wave
+from pathlib import Path
+
+from momo_tts.contracts.protocol import ENGINES, MAX_REFERENCE, MAX_WAV, read_key
+from momo_tts.core.storage import atomic_write
+
+
+class LocalRequests(urllib.request.HTTPRedirectHandler):
+    """A local management probe must never follow a redirect with its bearer token."""
+
+    def redirect_request(self, *args):
+        return None
+
+
+LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), LocalRequests())
+SAMPLES = {language: "Hi，我是 momo" for language in ("zh", "en", "ja")}
+
+
+def request(port, route, key, payload=None, timeout=4):
+    outgoing = urllib.request.Request(
+        f"http://127.0.0.1:{port}{route}",
+        json.dumps(payload).encode("utf-8") if payload is not None else None,
+        {"Authorization": "Bearer " + key.decode("ascii"), "Content-Type": "application/json"} if key else {},
+    )
+    return LOOPBACK_OPENER.open(outgoing, timeout=timeout)
+
+
+def remote_status(port, key):
+    try:
+        with request(port, "/readyz", key) as response:
+            value = json.load(response)
+            return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def ready(port, key):
+    return remote_status(port, key).get("ready") is True
+
+
+def wait_ready(port, key, seconds=0):
+    deadline = time.monotonic() + seconds
+    while not ready(port, key):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Inference worker did not become ready")
+        time.sleep(1)
+
+
+def load_reference(data: Path, name: str):
+    bundle = data / "smoke/reference.json"
+    if bundle.is_file():
+        return json.loads(bundle.read_text())
+    # Keep existing IndexTTS deployments working before an operator replaces the test audio.
+    legacy = data / "smoke/reference.wav"
+    if name == "index" and legacy.is_file():
+        return {"audio": base64.b64encode(legacy.read_bytes()).decode(), "prompt": "", "language": "zh"}
+    raise RuntimeError("Set a validation reference with make set-reference first")
+
+
+def make_reference(path, prompt, language):
+    if language not in SAMPLES:
+        raise RuntimeError("Reference language must be zh, en or ja")
+    with path.open("rb") as reference:
+        audio = reference.read(MAX_REFERENCE + 1)
+    if len(audio) > MAX_REFERENCE or len(prompt) > 500:
+        raise RuntimeError("Reference audio or transcript is too large")
+    try:
+        with wave.open(io.BytesIO(audio)) as wav:
+            if not 8000 <= wav.getframerate() <= 192000:
+                raise RuntimeError("Invalid WAV sample rate")
+            duration = wav.getnframes() / wav.getframerate()
+            frames = wav.readframes(wav.getnframes())
+            if (wav.getnchannels(), wav.getsampwidth()) != (1, 2) or not 3 <= duration <= 10:
+                raise RuntimeError("Use a mono PCM16 WAV lasting 3–10 seconds")
+            if len(frames) != wav.getnframes() * 2 or not any(frames):
+                raise RuntimeError("Reference audio is incomplete or silent")
+    except (wave.Error, EOFError) as error:
+        raise RuntimeError("Invalid WAV reference") from error
+    return {"audio": base64.b64encode(audio).decode(), "prompt": prompt.strip(), "language": language}
+
+
+def synthesize(name, port, key, reference, language="zh", text=None):
+    if language not in SAMPLES:
+        raise RuntimeError("OUTPUT_LANGUAGE must be zh, en or ja")
+    text = (SAMPLES[language] if text is None else text).strip()
+    if not text.isprintable() or not 1 <= len(text) <= 200:
+        raise RuntimeError("Use 1-200 printable characters for TEXT")
+    if name == "gpt":
+        payload = {
+            "text": text,
+            "text_lang": language,
+            "ref_audio": reference["audio"],
+            "ref_audio_name": "reference.wav",
+            "prompt_lang": reference["language"],
+            "prompt_text": reference["prompt"],
+            "media_type": "wav",
+            "streaming_mode": False,
+        }
+    else:
+        payload = {
+            "input": text,
+            "language": language,
+            "reference_audio": reference["audio"],
+            "reference_name": "reference.wav",
+        }
+    try:
+        with request(port, ENGINES[name].speech, key, payload, timeout=165) as response:
+            audio = response.read(MAX_WAV + 1)
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"Synthesis failed (HTTP {error.code})") from None
+    try:
+        if len(audio) > MAX_WAV:
+            raise RuntimeError("Audio response exceeds the size limit")
+        with wave.open(io.BytesIO(audio)) as wav:
+            if not 8000 <= wav.getframerate() <= 192000:
+                raise RuntimeError("Invalid WAV sample rate")
+            duration = wav.getnframes() / wav.getframerate()
+            frames = wav.readframes(wav.getnframes())
+            if (wav.getnchannels(), wav.getsampwidth()) != (1, 2) or not 0.25 <= duration <= 300:
+                raise RuntimeError("Invalid synthesis result")
+            if len(frames) != wav.getnframes() * 2 or not any(frames):
+                raise RuntimeError("Silent or incomplete synthesis result")
+            print(f"{language}: {wav.getframerate()} Hz, {duration:.2f} s")
+            return audio
+    except (wave.Error, EOFError) as error:
+        raise RuntimeError("Invalid WAV from inference worker") from error
+
+
+def preview(name, settings):
+    bundle = os.environ.get("MOMO_TTS_PREVIEW_BUNDLE")
+    if bundle:
+        directory = Path(bundle)
+        metadata = json.loads((directory / "preview.json").read_text())
+        language, text = metadata["language"], metadata["text"]
+        output = directory / "speech.wav"
+    else:
+        language = os.environ.get("OUTPUT_LANGUAGE") or "zh"
+        text = os.environ.get("TEXT") or None
+        output = Path(os.environ["OUTPUT"]).expanduser() if os.environ.get("OUTPUT") else None
+    if output and (output.exists() or output.is_symlink()):
+        raise RuntimeError("OUTPUT already exists. Choose a new file.")
+    port = ENGINES[name].port
+    key = read_key(Path(settings["MOMO_TTS_KEY_FILE"]))
+    reference = load_reference(Path(settings["MOMO_TTS_DATA"]), name)
+    wait_ready(port, key)
+    audio = synthesize(name, port, key, reference, language, text)
+    if output:
+        atomic_write(output, audio, replace=False)
+        print(f"Saved WAV: {output}")

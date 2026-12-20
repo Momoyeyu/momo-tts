@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>语音管理 · momo</title>
+  <link rel="icon" type="image/svg+xml" href="/momo-mark.svg">
+  <link rel="stylesheet" href="/momo-ui.css">
+  <link rel="stylesheet" href="/admin.css">
+  <script type="module" src="/admin.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 6m1-12v6h-6"/></symbol>
+    <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H4v13h1"/></symbol>
+    <symbol id="wave-icon" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-16v20m4-15v10m4-12v14m4-10v6"/></symbol>
+    <symbol id="close-icon" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
+    <symbol id="fold-icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="arrow-icon" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="play-icon" viewBox="0 0 24 24"><path d="M6 4v16l14-8Z"/></symbol>
+    <symbol id="pause-icon" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  </svg>
+  <main class="console">
+    <header class="top row">
+      <div class="brand row">
+        <img src="/momo-mark.svg" height="34" alt="">
+        <img src="/momo-wordmark.svg" width="98" alt="momo">
+        <h1>语音管理</h1>
+      </div>
+      <div id="tools" class="row" hidden>
+        <button id="refresh" class="momo-button" data-variant="ghost" title="刷新状态" aria-label="刷新状态">
+          <svg><use href="#refresh-icon"/></svg><span>刷新</span>
+        </button>
+        <button id="logout" class="momo-button">断开</button>
+      </div>
+    </header>
+    <section id="login" aria-labelledby="login-heading">
+      <div class="turntable" aria-hidden="true">
+        <img src="/groove.svg" alt=""><img src="/momo-mark.svg" alt="">
+      </div>
+      <form id="login-form">
+        <h2 id="login-heading">连接语音服务</h2>
+        <p>安装引擎，试听声音，再接入 momo。</p>
+        <p id="http-note" class="warning" hidden>当前使用未加密的 HTTP。请确认网络可信，或改用 HTTPS 地址。</p>
+        <label for="key">管理密钥</label>
+        <input id="key" type="password" autocomplete="off" spellcheck="false" required maxlength="256" placeholder="粘贴管理密钥">
+        <p id="login-error" class="error" role="alert"></p>
+        <button class="momo-button" data-variant="primary">连接管理台 <svg><use href="#arrow-icon"/></svg></button>
+        <details>
+          <summary>在哪里找到密钥？</summary>
+          <p>在部署管理服务的主机上，使用安装时的账号执行</p>
+          <code>cat ~/.config/momo-tts/admin-key</code>
+        </details>
+      </form>
+    </section>
+    <div id="workspace" hidden>
+      <nav class="engines" aria-label="合成引擎">
+        <button data-engine="index" aria-pressed="true"><strong>IndexTTS</strong><span class="signal">读取中</span></button>
+        <button data-engine="gpt" aria-pressed="false"><strong>GPT-SoVITS</strong><span class="signal">读取中</span></button>
+      </nav>
+      <p class="error" id="sync-error" role="alert"></p>
+      <div class="desk">
+        <section class="stage" aria-labelledby="stage-heading">
+          <div class="row stage-heading">
+            <h2 id="stage-heading"></h2>
+            <button id="show-logs" class="momo-button" data-variant="ghost">操作记录</button>
+          </div>
+          <p id="stage-hint"></p>
+          <div id="task" role="status" hidden>
+            <div class="row"><span id="job-state"></span><span id="percent"></span></div>
+            <progress id="job-progress" max="100" aria-label="当前任务进度"></progress>
+          </div>
+          <p class="error" id="action-error" role="alert"></p>
+          <div id="installation" hidden>
+            <fieldset>
+              <legend>选择 GPU</legend>
+              <div id="gpu-choices"></div>
+            </fieldset>
+            <div class="row form-actions">
+              <button class="momo-button" data-variant="primary" data-action="install">安装引擎</button>
+              <span id="install-hint" class="caption"></span>
+            </div>
+          </div>
+          <div id="publish" hidden>
+            <button class="momo-button" data-variant="primary" data-action="deploy">验证并发布</button>
+          </div>
+          <form id="reference-form" hidden>
+            <label for="audio">参考音频</label>
+            <div class="upload">
+              <input id="audio" type="file" accept=".wav,audio/wav,audio/x-wav" required aria-describedby="audio-name">
+              <svg><use href="#wave-icon"/></svg>
+              <span id="audio-name">选择 WAV 或拖到这里</span>
+              <small>3–10 秒 · 单声道 PCM16 · 最大 10 MiB</small>
+            </div>
+            <fieldset>
+              <legend>录音语言</legend>
+              <div id="reference-language" class="choices"></div>
+            </fieldset>
+            <label for="prompt">录音原话 <small id="optional">可选</small></label>
+            <textarea id="prompt" rows="2" maxlength="500" placeholder="逐字填写录音中的话"></textarea>
+            <p class="caption">请使用有权使用的个人录音。服务端保存参考音用于发布验证和管理台试听。</p>
+            <div class="row form-actions">
+              <button class="momo-button" data-variant="primary">保存参考音</button>
+              <button class="momo-button" type="button" id="close-reference">取消</button>
+            </div>
+          </form>
+          <form id="preview-form" hidden>
+            <label for="preview-text">试听台词</label>
+            <input type="text" id="preview-text" value="Hi，我是 momo" autocomplete="off" maxlength="200" required>
+            <fieldset>
+              <legend>合成语言</legend>
+              <div id="preview-language" class="choices"></div>
+            </fieldset>
+            <div class="transport" id="transport" hidden>
+              <button type="button" class="momo-button" id="play" aria-label="播放">
+                <svg><use href="#play-icon"/></svg>
+              </button>
+              <div class="timeline">
+                <canvas id="wave" width="960" height="108" aria-hidden="true"></canvas>
+                <input type="range" min="0" step="0.01" value="0" aria-label="播放进度" id="seek">
+              </div>
+              <output id="duration"></output>
+            </div>
+            <div class="row form-actions">
+              <button class="momo-button" data-variant="primary" id="generate"><svg><use href="#wave-icon"/></svg>生成试听</button>
+              <a id="download" download="momo.wav" class="momo-button" hidden>保存试听</a>
+            </div>
+          </form>
+          <div class="row" id="offline" hidden>
+            <button class="momo-button" data-action="start" data-variant="primary">启动服务</button>
+          </div>
+          <div class="row" id="configure-reference" hidden>
+            <button class="momo-button" id="edit-reference">更换参考音</button>
+            <button class="momo-button" data-variant="ghost" id="show-maintenance">服务管理</button>
+          </div>
+        </section>
+        <aside>
+          <section class="host">
+            <div class="row">
+              <h3>主机环境</h3>
+              <button id="diagnostics" class="momo-button" data-variant="ghost" aria-label="检查依赖">
+                <span id="check-label">检查中</span><svg><use href="#arrow-icon"/></svg>
+              </button>
+            </div>
+            <span id="host-error" class="warning"></span>
+            <div class="memory" id="gpu-usage"></div>
+            <div id="root-display">
+              <div class="row storage-title">数据目录 <span id="space"></span></div>
+              <code id="storage-path"></code>
+              <button id="edit-storage" class="momo-button" data-size="sm">更改目录</button>
+            </div>
+          </section>
+          <section class="client">
+            <div class="row"><h3>接入 momo</h3><span class="signal" id="client-status"></span></div>
+            <p id="client-hint"></p>
+            <div id="connection" hidden>
+              <div class="row endpoint">
+                <code id="service-address"></code>
+                <button class="momo-button" id="copy-address" aria-label="复制服务地址" title="复制服务地址">
+                  <svg><use href="#copy-icon"/></svg>
+                </button>
+              </div>
+              <div class="row key-actions">
+                <button class="momo-button" id="copy-key">复制 API 密钥</button>
+                <button class="momo-button" id="show-key" data-variant="ghost">查看密钥</button>
+              </div>
+              <input readonly autocomplete="off" id="key-value" aria-label="API 密钥" hidden>
+              <p id="key-feedback" role="status"></p>
+            </div>
+            <dl id="runtime" hidden>
+              <div><dt>活跃会话</dt><dd id="sessions"></dd></div>
+              <div><dt>运行版本</dt><dd id="revision"></dd></div>
+            </dl>
+          </section>
+        </aside>
+      </div>
+    </div>
+  </main>
+  <dialog id="sheet" aria-labelledby="sheet-title">
+    <div class="row">
+      <h2 id="sheet-title"></h2>
+      <button class="momo-button" data-variant="ghost" aria-label="关闭" id="close-sheet">
+        <svg><use href="#close-icon"/></svg>
+      </button>
+    </div>
+    <div id="checks" hidden><ul id="requirements"></ul></div>
+    <form id="storage-form" hidden>
+      <p>两种引擎共用一个根目录。首次配置 GPU 后目录锁定。</p>
+      <label for="data-root">数据目录</label>
+      <input id="data-root" autocomplete="off" spellcheck="false" maxlength="500" required>
+      <button class="momo-button" data-variant="primary">保存目录</button>
+    </form>
+    <div id="maintenance" hidden>
+      <p id="revision-details"></p>
+      <div id="commands"></div>
+    </div>
+    <div id="history" hidden><ol id="logs"></ol></div>
+    <div id="confirmation" hidden>
+      <p id="consequences"></p>
+      <div class="row form-actions">
+        <button class="momo-button" id="apply" data-variant="primary">确认</button>
+        <button class="momo-button" id="cancel">取消</button>
+      </div>
+    </div>
+    <p id="dialog-error" class="error" role="alert"></p>
+  </dialog>
+</body>
+</html>

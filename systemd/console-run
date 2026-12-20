@@ -1,4 +1,0 @@
-#!/usr/bin/env bash
-set -euo pipefail
-export PYTHONPATH="$MOMO_TTS_SOURCE"
-exec "$MOMO_TTS_ADMIN_PYTHON" -m momo_tts.console

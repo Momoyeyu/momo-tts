@@ -1,0 +1,49 @@
+/* From @momoyeyu/momo-ui 0.3.0, MIT. See momo-ui.LICENSE. */
+:root {
+  --momo-bg: #18151f;
+  --momo-panel: #28232e;
+  --momo-input: #1d1923;
+  --momo-line: #49414d;
+  --momo-line-strong: #716676;
+  --momo-text: #f3ecdf;
+  --momo-muted: #b7aebd;
+  --momo-accent: #e7be77;
+  --momo-accent-strong: #f6d488;
+  --momo-accent-ink: #241a08;
+  --momo-accent-soft: rgb(234 182 84 / 14%);
+  --momo-danger: #e2828a;
+  --momo-danger-soft: rgb(226 130 138 / 12%);
+  --momo-radius-sm: 6px;
+  --momo-radius: 10px;
+  --momo-radius-lg: 14px;
+  --momo-shadow: 0 12px 32px rgb(12 9 16 / 52%);
+  --momo-font: "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+  --momo-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+.momo-button, .momo-switch, .momo-combobox-trigger {
+  appearance: none;
+  box-sizing: border-box;
+  font: 500 0.875rem/1.35 var(--momo-font);
+  cursor: pointer;
+}
+
+.momo-button {
+  display: inline-flex;
+  min-block-size: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 14px;
+  color: var(--momo-text);
+  background: transparent;
+  border: 1px solid var(--momo-line);
+  border-radius: var(--momo-radius);
+}
+
+.momo-button[data-size="sm"] { min-block-size: 28px; padding-inline: 9px; }
+.momo-button[data-variant="primary"] { color: var(--momo-accent-ink); background: var(--momo-accent); border-color: var(--momo-accent); }
+.momo-button[data-variant="ghost"] { color: var(--momo-muted); border-color: transparent; }
+.momo-button[data-variant="danger"] { color: var(--momo-danger); }
+.momo-button:hover:not(:disabled) { border-color: var(--momo-line-strong); background: var(--momo-accent-soft); }
+.momo-button[data-variant="primary"]:hover:not(:disabled) { background: var(--momo-accent-strong); }

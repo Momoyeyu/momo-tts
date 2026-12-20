@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+umask 077
+upstream="${MOMO_TTS_UPSTREAM:-$MOMO_TTS_STATE/upstream}"
+: "${MOMO_TTS_SOURCE:?Set the checkout directory}" "${MOMO_TTS_DATA:?Set the data directory}"
+export PYTHONPATH="$MOMO_TTS_SOURCE/src"
+export UV_PROJECT_ENVIRONMENT="$MOMO_TTS_DATA/venv"
+export UV_CONCURRENT_DOWNLOADS="${UV_CONCURRENT_DOWNLOADS:-6}"
+export UV_HTTP_RETRIES="${UV_HTTP_RETRIES:-5}"
+echo "MOMO_PROGRESS downloading 5"
+commit=d9e41aac89fd00b3d71497fddb287b7f24613712
+if [[ ! -d "$upstream/.git" ]]; then
+    git init -q "$upstream"
+    git -C "$upstream" remote add origin https://github.com/index-tts/index-tts.git
+fi
+if ! git -C "$upstream" cat-file -e "$commit^{commit}" 2>/dev/null; then
+    git -C "$upstream" -c http.version=HTTP/1.1 fetch --depth 1 origin "$commit"
+fi
+GIT_LFS_SKIP_SMUDGE=1 git -C "$upstream" checkout -q --detach "$commit"
+mkdir -p "$MOMO_TTS_DATA/cache/tagger"
+tagger="$upstream/indextts/utils/tagger_cache"
+if [[ ! -e "$tagger" && ! -L "$tagger" ]]; then
+    ln -s "$MOMO_TTS_DATA/cache/tagger" "$tagger"
+fi
+echo "MOMO_PROGRESS installing 15"
+uv sync --project "$upstream" --python 3.11 --frozen --no-install-project
+uv pip install --python "$MOMO_TTS_DATA/venv/bin/python" -r "$MOMO_TTS_SOURCE/requirements.txt"
+"$MOMO_TTS_DATA/venv/bin/python" -m momo_tts.engines.index_tts.checkpoints
+uv pip check --python "$MOMO_TTS_DATA/venv/bin/python"

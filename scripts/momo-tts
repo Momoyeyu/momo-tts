@@ -1,0 +1,13 @@
+#!/bin/sh
+# Locate Python without requiring uv, pip, a pre-existing venv or a shell profile.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export PYTHONPATH="$root/src" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+for candidate in "${PYTHON:-}" "${MOMO_TTS_ADMIN_PYTHON:-}" python3 python3.12 python3.11 python3.13 python3.14; do
+    [ -n "$candidate" ] || continue
+    if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+        exec "$candidate" -P -m momo_tts.cli "$@"
+    fi
+done
+printf '%s\n' 'Python 3.11+ is required. Install python3 or set PYTHON to its executable.' >&2
+exit 1

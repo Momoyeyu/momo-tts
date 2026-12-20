@@ -1,0 +1,13 @@
+[Unit]
+Description=momo @LABEL@ stable HTTP endpoint
+
+[Service]
+EnvironmentFile=%h/.config/momo-@ENGINE@/service.env
+ExecStart=%h/.local/share/momo-@ENGINE@/run gateway @PORT@
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=160s
+UMask=0077
+
+[Install]
+WantedBy=default.target

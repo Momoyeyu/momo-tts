@@ -3,3 +3,8 @@ __pycache__/
 .pytest_cache/
 *.wav
 .env
+*.egg-info/
+*.py[cod]
+dist/
+build/
+.ruff_cache/
