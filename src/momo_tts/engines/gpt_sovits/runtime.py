@@ -78,6 +78,9 @@ def load_upstream():
         specification.loader.exec_module(module)
     finally:
         sys.argv = previous
+    from .stream_decode import accelerate
+
+    accelerate(module.tts_pipeline)
     # APP contains upstream administrative routes but is never mounted or served.
     # Its handler owns the inference lock, dispatched threads and stream generator.
     return module.tts_handle

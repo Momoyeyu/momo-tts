@@ -36,6 +36,22 @@ python3 tests/benchmarks/speech.py \
 - `--save-audio` 仅用于私下听评。保持同一段参考音，放大到相同听感响度，再打乱顺序听。记录漏字、复读、停顿、名字、中英切换、底噪、齿音、爆音和情绪。短句和长句分开看，识别软件只能辅助定位。
 - `memory_before_mib`、`resident_mib`、`memory_after_mib` 采样整张卡。其他工作负载会影响读数，缺少工具时为空。服务下线与驱动释放显存可能相隔几秒。对比时保持机器空闲，并将高负载压力测试另列。
 
+## GPT-SoVITS 流式解码检查
+
+在已安装的 Linux 主机上，等引擎休眠后执行。使用有权使用的绝对路径。省略第二组录音和原话即可只测一种音色。
+
+```sh
+PYTHONPATH=src python3 tests/benchmarks/gpt_decode.py \
+  --reference "$VOICE_A" --transcript "$WORDS_A" \
+  --second "$VOICE_B" --second-transcript "$WORDS_B" --seed 1537
+```
+
+脚本使用安装配置里的显卡、独立环境和模型。它交替更换参考音，在相同随机种子下比较原生解码和加速解码，测量首个非静音块、整句耗时、实时率和峰值张量占用。它还强制触发容量上限、建图失败和中间层执行失败。逐采样比较采用预热后的结果，输出不含台词和录音。不同平台或模型版本需要重新测量，这组数据不含网络、播放设备和冷启动。
+
+当前固定的 v2 使用原模型的声学分块。上游的语义流式路径要求另一组模型版本。直接填充注意力缓存或改用变长内核会改变部分长句的结果。加速器只捕获层间固定计算，让 PyTorch 以真实长度计算注意力，保留上游的预填充、采样与停止规则。参见 [GPT-SoVITS 流式约束](https://github.com/RVC-Boss/GPT-SoVITS/blob/1d9fe63d2875238bc240bd5e7b8dacaee73f8396/GPT_SoVITS/TTS_infer_pack/streaming.py) 和 [CUDA Graph](https://docs.pytorch.org/docs/2.8/notes/cuda.html#cuda-graphs)。
+
+只有引擎加载后才会预热计算图，使用空张量，不需要玩家录音。管理服务不会因此导入 PyTorch。单条 FP16 推理超过缓存容量或显存不足时继续走原生解码。遇到可恢复的建图或重放错误，本次进程停用图加速。驱动或设备失联需在控制台重启引擎。
+
 ## IndexTTS 解码检查
 
 在支持 BF16 的独占测试卡上，等待推理服务休眠，在仓库根目录执行以下命令。`$VOICE_A` 和 `$VOICE_B` 为两段授权录音的绝对路径。只有一段录音时可以省略 `--second`。测试使用已安装的 IndexTTS 运行环境，合成音频放入私有临时目录，结束后清除。
