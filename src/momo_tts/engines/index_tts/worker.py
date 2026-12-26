@@ -34,9 +34,9 @@ class Speech(BaseModel):
 
 def load_engine():
     import torch
-    from indextts.infer_v2_5 import IndexTTS2
 
     from .acoustics import prepare
+    from .pretrained import constructor
 
     # The selected device is exposed by CUDA_VISIBLE_DEVICES in the per-engine unit.
     device = torch.device("cuda", torch.cuda.current_device())
@@ -44,8 +44,10 @@ def load_engine():
         torch.set_float32_matmul_precision("high")
 
     model_dir = Path(os.environ["MOMO_INDEX_MODELS"])
-    model = IndexTTS2(
-        cfg_path=str(model_dir / "config.yaml"),
+    config = model_dir / "config.yaml"
+    index_tts = constructor(config)
+    model = index_tts(
+        cfg_path=str(config),
         model_dir=str(model_dir),
         device=str(device),
         use_bf16=torch.cuda.is_bf16_supported(),

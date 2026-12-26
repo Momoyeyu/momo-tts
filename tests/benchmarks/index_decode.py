@@ -1,8 +1,9 @@
-"""Compare real IndexTTS decoding with and without CUDA graph replay, using the installed environment."""
+"""Compare IndexTTS cold loading or CUDA graph decoding in the installed engine environment."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import statistics
@@ -23,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve()
 
 
-def launch():
+def launch(args):
     state = Path.home() / ".local/share/momo-index"
     env = installation_environment(Path.home() / ".config/momo-index/service.env")
     data = Path(env.get("MOMO_TTS_DATA") or env["MOMO_INDEX_DATA"])
@@ -42,12 +43,54 @@ def launch():
     with operation_lock(manager_state() / f"gpu-{card['uuid']}.lock"):
         if (card.get("free_mib") or 0) < 6144:
             raise SystemExit("Run on an idle, supported GPU with at least 6 GiB free.")
-        subprocess.run(
-            [str(data / "venv/bin/python"), "-P", str(HERE), *sys.argv[1:], "--worker"],
-            check=True,
-            cwd=data,
-            env=child,
-        )
+        command = [str(data / "venv/bin/python"), "-P", str(HERE), *sys.argv[1:], "--worker"]
+        if not args.startup:
+            subprocess.run(command, check=True, cwd=data, env=child)
+            return
+
+        # Alternate order across consecutive seeds so the first process does
+        # not always pay for filling OS page caches. Keep private digests local.
+        results = {}
+        order = ("stock", "installed") if args.seed % 2 else ("installed", "stock")
+        for mode in order:
+            result = subprocess.run(
+                [*command, "--loader", mode], check=True, cwd=data, env=child, stdout=subprocess.PIPE
+            )
+            results[mode] = json.loads(result.stdout.splitlines()[-1])
+        left, right = results["stock"], results["installed"]
+        for key in ("tensors", "pcm"):
+            if left.pop(key) != right.pop(key):
+                raise RuntimeError(f"IndexTTS startup changed {key}")
+        print(json.dumps({"exact": True, "order": order, **results}))
+
+
+def load_voice(loader):
+    import resource
+
+    import torch
+
+    from momo_tts.engines.index_tts import pretrained
+    from momo_tts.engines.index_tts.worker import load_engine
+
+    if loader == "stock":
+        from indextts.infer_v2_5 import IndexTTS2
+
+        with patch.object(pretrained, "constructor", return_value=IndexTTS2):
+            render = load_engine()
+    elif loader == "installed":
+        # An unknown revision deliberately uses stock loading. Don't report
+        # an accelerated comparison if the optimization wasn't exercised.
+        with patch.object(pretrained, "_restore", wraps=pretrained._restore) as load:
+            render = load_engine()
+            load.assert_called_once()
+    else:
+        return load_engine(), {}
+    torch.cuda.synchronize()
+    return render, {
+        "ready_seconds": time.perf_counter() - started,
+        "peak_process_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+        "peak_allocated_mib": torch.cuda.max_memory_allocated() / 2**20,
+    }
 
 
 def compare(args):
@@ -61,24 +104,17 @@ def compare(args):
     from momo_tts.contracts.speech import Intent
     from momo_tts.engines.index_tts import semantic
     from momo_tts.engines.index_tts.delivery import controls
-    from momo_tts.engines.index_tts.worker import load_engine
 
     cases = json.loads(HERE.with_name("sentences.json").read_text())
     clips = [Path(args.reference), Path(args.second or args.reference)]
-    render = load_engine()
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    render, startup = load_voice(args.loader)
     network = render.__wrapped__.__self__.gpt
     fast = network.inference_model
     if not isinstance(fast, semantic.DialogueDecoder):
         raise RuntimeError("Graph not enabled. Verify free VRAM, BF16 and the pinned model revision.")
-    ordinary = GPT2InferenceModel(
-        fast.config,
-        fast.transformer,
-        fast.text_pos_embedding,
-        fast.embeddings,
-        fast.final_norm,
-        fast.lm_head[1],
-        kv_cache=True,
-    ).eval()
 
     def measure(model, case, ref, target):
         random.seed(args.seed)
@@ -108,6 +144,36 @@ def compare(args):
             "rtf": elapsed / duration,
             "peak_allocated_mib": torch.cuda.max_memory_allocated() / 2**20,
         }
+
+    if args.startup:
+        tensors = {}
+        for source in (network.named_parameters(), network.named_buffers()):
+            for name, value in source:
+                data = value.detach().cpu().contiguous().view(-1).view(torch.uint8).numpy()
+                tensors[name] = hashlib.sha256(data).hexdigest()
+        pcm = []
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "output.wav"
+            for i, case in enumerate(cases):
+                audio, _ = measure(fast, case, clips[i % 2], out)
+                pcm.append(hashlib.sha256(audio).hexdigest())
+        return {
+            **startup,
+            "tensors": tensors,
+            "pcm": pcm,
+            "num_tensors": len(tensors),
+            "num_clips": len(pcm),
+        }
+
+    ordinary = GPT2InferenceModel(
+        fast.config,
+        fast.transformer,
+        fast.text_pos_embedding,
+        fast.embeddings,
+        fast.final_norm,
+        fast.lm_head[1],
+        kv_cache=True,
+    ).eval()
 
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder) / "output.wav"
@@ -150,16 +216,21 @@ def compare(args):
 
 
 if __name__ == "__main__":
+    started = time.perf_counter()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", required=True, type=Path)
     parser.add_argument("--second", type=Path)
     parser.add_argument("--seed", type=int, default=1537)
+    parser.add_argument(
+        "--startup", action="store_true", help="Check cold loading and PCM in separate workers"
+    )
+    parser.add_argument("--loader", choices=["stock", "installed"], help=argparse.SUPPRESS)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args()
     if not all(p.is_absolute() and p.is_file() for p in (options.reference, options.second) if p):
         parser.error("Use absolute paths to authorized reference recordings")
     if not options.worker:
-        launch()
+        launch(options)
     else:
         with open(os.devnull, "w") as sink, redirect_stdout(sink):
             report = compare(options)
