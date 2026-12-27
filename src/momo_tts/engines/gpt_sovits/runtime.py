@@ -7,14 +7,26 @@ import os
 import sys
 from pathlib import Path
 
+from .chunks import bind_chunks
+
 UPSTREAM_REVISION = "1d9fe63d2875238bc240bd5e7b8dacaee73f8396"
 UPSTREAM_API_SHA256 = "7c1300f5cba7173f59825045c80bb8fb3d22b7cde94b26529128a03241bf7339"
+
+# The token cursor contract is specific to these two unmodified upstream files.
+_STREAM_SOURCES = {
+    "AR/models/t2s_model.py": "e0f0e9fb97e2c0d8f4f80ec4d4c5427607242923770bfa81e776e18121f7b7a9",
+    "TTS_infer_pack/TTS.py": "9566a09517b1ad0858b0cd008013380e770cfd779a035e52c3dcf6cdd8c26bb0",
+}
 
 
 def verify_source(root: Path):
     path = root / "api_v2.py"
     if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != UPSTREAM_API_SHA256:
         raise ValueError("upstream api_v2.py differs from the pinned, unpatched revision")
+    for name, expected in _STREAM_SOURCES.items():
+        source = root / "GPT_SoVITS" / name
+        if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != expected:
+            raise ValueError(f"upstream {name} differs from the pinned, unpatched revision")
     revision = root / ".momo-upstream-revision"
     if not revision.is_file() or revision.read_text().strip() != UPSTREAM_REVISION:
         raise ValueError("upstream source revision marker is missing or mismatched")
@@ -80,6 +92,7 @@ def load_upstream():
         sys.argv = previous
     from .stream_decode import accelerate
 
+    bind_chunks(module.tts_pipeline)
     accelerate(module.tts_pipeline)
     # APP contains upstream administrative routes but is never mounted or served.
     # Its handler owns the inference lock, dispatched threads and stream generator.

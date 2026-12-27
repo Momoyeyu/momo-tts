@@ -58,6 +58,10 @@ python3 tests/benchmarks/speech.py \
 | GPT-SoVITS 日语参考转中文 | 148 | 只有一个逗号的中文短句，转写差异从 121 降到 85，共 1,428 字。首块中位数从 228 ms 增至 264 ms。 |
 | GPT-SoVITS 中文重复开头 | 112 | 短句开头重复两字词，改为单句音频引导。转写差异从 247 降到 78，共 922 字。首块中位数从 128 ms 增至 148 ms。 |
 
+固定版 GPT-SoVITS v2 的[变长分段器](https://github.com/RVC-Boss/GPT-SoVITS/blob/1d9fe63d2875238bc240bd5e7b8dacaee73f8396/GPT_SoVITS/AR/models/t2s_model.py#L916-L946)会把停顿后的预读部分一起交付，然后从停顿位置继续。下游[追加整个分段](https://github.com/RVC-Boss/GPT-SoVITS/blob/1d9fe63d2875238bc240bd5e7b8dacaee73f8396/GPT_SoVITS/TTS_infer_pack/TTS.py#L1604-L1668)会重复这些编码。工作进程利用[张量视图偏移](https://docs.pytorch.org/docs/2.8/generated/torch.Tensor.storage_offset.html)只向声学模型交付新增位置，不改变词句、停顿边界选择或模型自己的波形重叠处理。固定长度和离线模式保持原样。
+
+在 195 对中、日、英 GPU 合成中记录每块的起止位置。改前有 89 句发生区间重叠，共重复 108 个编码。改后无重叠，195 句的去重后总长度与原生成器相同。相邻两个位置的编码即使相同也必须保留。两组转写差异分别为 146 和 147 字，共 2,119 字。这个修复针对分段，不代表发音准确率提升。升级上游时要核对两个源文件摘要、切片方式及末尾空块，执行 `tests/gpt_sovits/test_chunks.py` 和下方的实机对照。
+
 短句回归覆盖语气词、停顿、故意重复和连续换语种。不要把选定语料推算到所有音色。变更推理策略后还应在需要支持的声音和语言上复测。
 
 ## GPT-SoVITS 流式解码检查
