@@ -1,5 +1,6 @@
 """Load only a verified upstream v2 inference pipeline, never its HTTP APP."""
 
+import gc
 import hashlib
 import importlib.util
 import json
@@ -54,6 +55,53 @@ def prepare_config(models: Path, cache: Path) -> Path:
     return path
 
 
+def configure_dialogue(pipeline, release_cuda):
+    """Keep v2 speaker features across successful requests under the upstream lock."""
+    if pipeline.configs.version != "v2":
+        return
+    full_cleanup = pipeline.empty_cache
+    original = pipeline.run
+    count = 0
+
+    def cleanup():
+        nonlocal count
+        count += 1
+        # Always return unused GPU blocks. Scanning the entire Python model graph
+        # at every phrase stalls the next one. Keep automatic GC enabled.
+        if count < 32 and sys.exception() is None:
+            try:
+                gc.collect(0)
+                release_cuda()
+                return
+            except RuntimeError:
+                pass
+        count = 0
+        full_cleanup()
+
+    def run(inputs):
+        cache = pipeline.prompt_cache
+        # The pinned non-semantic streaming path checks only the text. Identical
+        # kanji can have different readings when the prompt language changes.
+        if cache.get("prompt_lang") != inputs.get("prompt_lang"):
+            cache["prompt_text"] = None
+        completed = False
+        try:
+            yield from original(inputs)
+            completed = True
+        finally:
+            # v2 does not need the original waveform after feature extraction.
+            cache.pop("raw_audio", None)
+            cache.pop("raw_sr", None)
+            if not completed:
+                # A failed upload can replace the semantic prompt before its
+                # matching spectrum or path. Force a full re-encode on retry.
+                cache["ref_audio_path"] = None
+                cache["prompt_text"] = None
+
+    pipeline.run = run
+    pipeline.empty_cache = cleanup
+
+
 def load_upstream():
     from .resources import verify_resources
 
@@ -94,6 +142,7 @@ def load_upstream():
 
     bind_chunks(module.tts_pipeline)
     accelerate(module.tts_pipeline)
+    configure_dialogue(module.tts_pipeline, torch.cuda.empty_cache)
     # APP contains upstream administrative routes but is never mounted or served.
     # Its handler owns the inference lock, dispatched threads and stream generator.
     return module.tts_handle

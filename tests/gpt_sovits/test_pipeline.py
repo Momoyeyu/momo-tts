@@ -1,0 +1,115 @@
+"""Serialized GPT worker lifetime, with no CUDA dependency in CI."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from momo_tts.engines.gpt_sovits import runtime
+
+
+def pipeline():
+    def speak(request):
+        memory = model.prompt_cache
+        if memory.get("ref_audio_path") != request["ref_audio_path"]:
+            memory["prompt_semantic"] = request["ref_audio_path"]
+            if request.get("fail"):
+                raise ValueError("decode failed")
+            memory["raw_audio"] = b"unused in v2"
+            memory["raw_sr"] = 48000
+            memory["ref_audio_path"] = request["ref_audio_path"]
+        if memory.get("prompt_text") != request.get("prompt_text"):
+            memory["prompt_lang"] = request["prompt_lang"]
+            memory["prompt_text"] = request["prompt_text"]
+        try:
+            yield memory["prompt_semantic"], memory["prompt_lang"]
+        finally:
+            model.empty_cache()
+
+    model = SimpleNamespace(
+        prompt_cache={}, run=speak, empty_cache=Mock(), configs=SimpleNamespace(version="v2")
+    )
+    return model
+
+
+def test_borrowed_features_belong_to_the_current_language_and_clip():
+    model = pipeline()
+    runtime.configure_dialogue(model, Mock())
+    request = dict(prompt_text="今日", prompt_lang="ja", ref_audio_path="first")
+    assert list(model.run(request)) == [("first", "ja")]
+    assert "raw_audio" not in model.prompt_cache
+    assert list(model.run({**request, "prompt_lang": "zh"})) == [("first", "zh")]
+    assert list(model.run(request)) == [("first", "ja")]
+    with pytest.raises(ValueError, match="decode failed"):
+        list(model.run({**request, "ref_audio_path": "other", "fail": True}))
+    assert list(model.run(request)) == [("first", "ja")]
+
+
+def test_reclaim_cuda_cache_each_time_without_full_gc_on_every_line(monkeypatch):
+    collect = Mock()
+    monkeypatch.setattr(runtime.gc, "collect", collect)
+    release = Mock()
+    model = pipeline()
+    full = model.empty_cache
+    runtime.configure_dialogue(model, release)
+    for _ in range(31):
+        model.empty_cache()
+    full.assert_not_called()
+    assert release.call_count == collect.call_count == 31
+    collect.assert_called_with(0)
+    model.empty_cache()
+    full.assert_called_once_with()
+    assert release.call_count == 31
+    model.empty_cache()
+    assert release.call_count == 32
+
+
+def test_cancel_and_cleanup_failure_release_the_previous_state():
+    model = pipeline()
+    full = model.empty_cache
+    release = Mock(side_effect=RuntimeError("device changed"))
+    runtime.configure_dialogue(model, release)
+    data = dict(prompt_text="hello", prompt_lang="en", ref_audio_path="first")
+    gen = model.run(data)
+    assert next(gen) == ("first", "en")
+    gen.close()
+    assert model.prompt_cache.get("ref_audio_path") is None
+    full.assert_called_once_with()
+    assert list(model.run(data)) == [("first", "en")]
+    assert full.call_count == 2
+
+
+def test_new_pipeline_has_no_shared_counters_or_global_gc_changes():
+    a, b = pipeline(), pipeline()
+    first, second = a.empty_cache, b.empty_cache
+    runtime.configure_dialogue(a, Mock())
+    runtime.configure_dialogue(b, Mock())
+    for _ in range(32):
+        a.empty_cache()
+    b.empty_cache()
+    first.assert_called_once_with()
+    second.assert_not_called()
+
+
+def test_other_versions_own_their_waveform_and_cleanup():
+    model = pipeline()
+    model.configs.version = "v3"
+    original, cleanup = model.run, model.empty_cache
+    runtime.configure_dialogue(model, Mock())
+    assert model.run is original and model.empty_cache is cleanup
+
+
+def test_aborted_read_forces_full_cleanup_and_invalidates_the_reference():
+    model = pipeline()
+    cleanup = model.empty_cache
+    release = Mock()
+    runtime.configure_dialogue(model, release)
+    gen = model.run(dict(prompt_text="hello", prompt_lang="en", ref_audio_path="current"))
+    next(gen)
+    with pytest.raises(RuntimeError, match="cancelled after the first frame"):
+        gen.throw(RuntimeError("cancelled after the first frame"))
+    cleanup.assert_called_once_with()
+    release.assert_not_called()
+    assert model.prompt_cache["ref_audio_path"] is None
+    assert model.prompt_cache["prompt_text"] is None
+    assert "raw_audio" not in model.prompt_cache
