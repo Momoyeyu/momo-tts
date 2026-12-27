@@ -20,7 +20,20 @@ class AcousticDecoder(torch.nn.Module):
             return self.decoder.inference(*args, **kwargs).float()
 
 
+def _headroom(_module, _inputs, waveform):
+    # BigVGAN hard-clamps immediately after its last convolution. Scale the
+    # full phrase once on-device before that clamp. Preserve quiet phrases
+    # exactly, and leave a little room for peaks after resampling.
+    peak = waveform.abs().amax(dim=-1, keepdim=True)
+    return waveform / (peak / 0.9).clamp_min(1.0)
+
+
 def prepare(model):
+    vocoder = getattr(model, "bigvgan", None)
+    if getattr(vocoder, "use_tanh_at_final", None) is False and isinstance(
+        getattr(vocoder, "conv_post", None), torch.nn.Conv1d
+    ):
+        vocoder.conv_post.register_forward_hook(_headroom)
     if torch.cuda.is_bf16_supported():
         from .semantic import accelerate
 

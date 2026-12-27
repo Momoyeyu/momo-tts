@@ -10,7 +10,9 @@ import argparse
 import base64
 import http.client
 import json
+import math
 import os
+import re
 import statistics
 import struct
 import subprocess
@@ -108,6 +110,39 @@ def read_wav(response):
     raise ValueError("Invalid WAV")
 
 
+# Diagnostic threshold (~−50 dBFS), independent of the gateway's much lower
+# trimming threshold. A gap excludes both the lead-in and the trailing silence.
+_LOW = re.compile(rb"(?:[\x00-\x68]\x00|[\x98-\xff]\xff)+")
+
+
+def gap_ms(pcm, rate):
+    window = (rate // 100) * 2
+    previous = None
+    longest = 0
+    for start in range(0, len(pcm) - window + 1, window):
+        if not _LOW.fullmatch(pcm, start, start + window):
+            if previous is not None:
+                longest = max(longest, start - previous)
+            previous = start + window
+    return round(longest * 500 / rate)
+
+
+def summarize(rows):
+    summary = {"count": len(rows)}
+    for field in ("first", "total", "duration", "rtf", "buffer_deficit", "gap_ms"):
+        samples = sorted(row[field] for row in rows)
+        summary[field] = statistics.median(samples)
+        summary[field + "_p95"] = samples[math.ceil(len(samples) * 0.95) - 1]
+    return summary
+
+
+def reference(engine, audio, language, script):
+    body = {"audio_base64": audio, "filename": "reference.wav", "language": language}
+    if engine == "gpt" and script:
+        body["transcript"] = script.read_text(encoding="utf-8").strip()
+    return body
+
+
 def measure(service, route, body, output):
     start = time.monotonic()
     pcm = bytearray()
@@ -115,6 +150,8 @@ def measure(service, route, body, output):
     lag = 0.0
     with service.request("POST", route, body) as response:
         sr = int(response.headers.get("X-Sample-Rate", 0)) or read_wav(response)
+        if not 8000 <= sr <= 96000:
+            raise ValueError("Invalid sample rate")
         while block := response.read1(16384):
             dt = time.monotonic() - start
             if len(pcm) + len(block) >= 2:
@@ -136,6 +173,7 @@ def measure(service, route, body, output):
         "first": first,
         "total": seconds,
         "duration": duration,
+        "gap_ms": gap_ms(pcm, sr),
         "rtf": seconds / duration,
         "buffer_deficit": lag,
         "rate": sr,
@@ -169,8 +207,7 @@ def run(args):
     out = args.output
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     audio = base64.b64encode(args.reference.read_bytes()).decode("ascii")
-    transcript = args.transcript.read_text().strip() if args.transcript else ""
-    cases = json.loads(args.cases.read_text())
+    cases = json.loads(args.cases.read_text(encoding="utf-8"))
     if not cases:
         raise ValueError("No sentences")
     client = Service(args.base, args.key_file.read_text().strip())
@@ -179,16 +216,9 @@ def run(args):
         raise RuntimeError("Publish an engine before measuring it")
     engine = caps["engine"]
     report = {"engine": engine, "resident_before": caps["resident"], "memory_before_mib": memory()}
-    registered = client.json(
-        "POST",
-        "/v1/references",
-        {
-            "audio_base64": audio,
-            "filename": "reference.wav",
-            "language": args.language,
-            "transcript": transcript,
-        },
-    )
+    upload = reference(engine, audio, args.language, args.transcript)
+    transcript = upload.get("transcript", "")
+    registered = client.json("POST", "/v1/references", upload)
     handle = registered["reference_id"]
     rows = []
     try:
@@ -267,13 +297,7 @@ def run(args):
     for v in ("legacy", "v1"):
         subset = [r for r in rows if r["variant"] == v and "error" not in r]
         if subset:
-            report[v] = {
-                "count": len(subset),
-                **{
-                    k: statistics.median(r[k] for r in subset)
-                    for k in ("first", "total", "duration", "rtf", "buffer_deficit")
-                },
-            }
+            report[v] = summarize(subset)
     (out / "report.json").write_text(json.dumps(report, indent=2))
     print(json.dumps(report))
     if report["errors"]:

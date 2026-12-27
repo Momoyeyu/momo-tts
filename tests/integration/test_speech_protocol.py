@@ -245,3 +245,66 @@ def test_silent_inference_never_commits_an_audio_response(tmp_path):
         result = client.post("/v1/speech", json=query(register(client)))
         assert result.status_code == 502
         assert result.json()["error"]["code"] == "synthesis_failed"
+
+
+@pytest.mark.parametrize("engine, hz", [("index", 22050), ("gpt", 32000)])
+def test_short_pause_policy_applies_across_audio_packets_and_preserves_the_reference(tmp_path, engine, hz):
+    voice = b"\x41\x00" * (hz // 2)
+    gap = b"\x03\x00" * (hz * 2)
+    recording = wav(voice + gap + voice, hz)
+    calls = []
+
+    class SplitStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            # Split the RIFF header and cross several unaligned quiet windows.
+            for i in range(0, len(recording), 1543):
+                yield recording[i : i + 1543]
+
+    def worker(req):
+        calls.append(json.loads(req.content))
+        return httpx.Response(200, stream=SplitStream())
+
+    app = setup(tmp_path, engine, worker)
+    with TestClient(app, headers=AUTH) as client:
+        handle = register(client)
+        for text, intent, ms in [
+            ("先别走，我还有话想说。", {"mood": "bright"}, 300),
+            ("先别走，我还有话想说。", {"scene": "night"}, 520),
+            ("先别走……我还有话想说。", {"mood": "bright"}, 850),
+        ]:
+            reply = client.post("/v1/speech", json=query(handle, text=text, intent=intent))
+            assert reply.status_code == 200
+            assert reply.content.startswith(voice) and reply.content.endswith(voice)
+            length = len(reply.content) - len(voice) * 2
+            assert ms - 1 <= length * 500 / hz <= ms + 21
+            assert reply.content[len(voice) : -len(voice)] == gap[:length]
+            call = calls[-1]
+            if engine == "gpt":
+                assert call["prompt_text"] == "ひとこと。"
+                assert call["prompt_lang"] == "ja" and call["text_lang"] == "zh"
+                assert call["text"] == text
+            else:
+                assert call["input"] == text
+                assert "transcript" not in call
+    assert len(calls) == 3
+
+
+def test_audio_only_cue_does_not_replace_the_registered_japanese_transcript(tmp_path):
+    prompts = []
+
+    def worker(req):
+        call = json.loads(req.content)
+        prompts.append((call["prompt_lang"], call["prompt_text"], call["ref_audio"]))
+        return httpx.Response(200, content=wav(b"ab" * 480))
+
+    with TestClient(setup(tmp_path, "gpt", worker), headers=AUTH) as client:
+        handle = register(client)
+        for text in ("今晚准备玩什么？", "等等，等等，我也要看。", "太好了，我也想试试。"):
+            assert client.post("/v1/speech", json=query(handle, text=text)).status_code == 200
+
+    assert [(lang, words) for lang, words, _ in prompts] == [
+        ("ja", "ひとこと。"),
+        ("zh", ""),
+        ("ja", "ひとこと。"),
+    ]
+    assert len({clip for _, _, clip in prompts}) == 1

@@ -93,6 +93,18 @@ def load_voice(loader):
     }
 
 
+def check_vocoder(device):
+    import torch
+
+    from momo_tts.engines.index_tts.acoustics import _headroom
+
+    # One independent scale per phrase, identical values for quiet inputs.
+    batch = torch.tensor([[[0, 0.5, -0.33]], [[1.8, -0.72, 0.0]]], device=device)
+    bounded = _headroom(None, (), batch)
+    assert torch.equal(bounded[0], batch[0])
+    torch.testing.assert_close(bounded[1], batch[1] / 2)
+
+
 def compare(args):
     import random
 
@@ -138,7 +150,9 @@ def compare(args):
             audio = stream.readframes(stream.getnframes())
             duration = stream.getnframes() / stream.getframerate()
         assert audio and any(audio)
+        peak = int(np.abs(np.frombuffer(audio, dtype="<i2").astype(np.int32)).max())
         return audio, {
+            "peak_s16": peak,
             "seconds": elapsed,
             "duration": duration,
             "rtf": elapsed / duration,
@@ -165,6 +179,7 @@ def compare(args):
             "num_clips": len(pcm),
         }
 
+    check_vocoder("cuda")
     ordinary = GPT2InferenceModel(
         fast.config,
         fast.transformer,

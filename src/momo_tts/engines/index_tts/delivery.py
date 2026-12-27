@@ -13,19 +13,29 @@ CAPABILITIES = {
 }
 
 # Upstream order: happy, angry, sad, afraid, disgusted, melancholic, surprised, calm.
+# Keep Japanese pacing close to the recording. The stronger Mandarin calm
+# vector sometimes distorts the voice on short Japanese questions.
 _COLORS = {
-    "bright": ([0.27, 0.0, 0.0, 0.0, 0.0, 0.0, 0.03, 0.04], 0.99),
-    "quiet": ([0.02, 0.0, 0.0, 0.0, 0.0, 0.06, 0.0, 0.48], 1.04),
-    "comfort": ([0.07, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0, 0.31], 1.035),
+    "zh": {
+        "bright": ((0.27, 0, 0, 0, 0, 0, 0.03, 0.04), 0.99),
+        "quiet": ((0.02, 0, 0, 0, 0, 0.06, 0, 0.48), 1.04),
+        "comfort": ((0.07, 0, 0, 0, 0, 0.05, 0, 0.31), 1.035),
+    },
+    "ja": {
+        "bright": ((0.18, 0, 0, 0, 0, 0, 0.03, 0.01), 1.0),
+        "quiet": ((0, 0, 0, 0, 0, 0.02, 0, 0.19), 1.0),
+        "comfort": ((0.07, 0, 0, 0, 0, 0.05, 0, 0.31), 1.0),
+    },
 }
 
 
 def controls(intent: Intent, language: str):
+    # Prohibit loops of semantic audio tokens, not repeated words in the dialogue.
+    options = {"num_beams": 2, "interval_silence": 135, "no_repeat_ngram_size": 12}
     length = 1.0
-    options = {"num_beams": 2, "interval_silence": 135}
-    # Neutral follows the speaker. Keep other languages close to the recording.
-    if intent.delivery in _COLORS and language == "zh":
-        vector, length = _COLORS[intent.delivery]
+    color = _COLORS.get(language, {}).get(intent.delivery)
+    if color:
+        vector, length = color
         options["emo_vector"] = list(vector)
     length *= {"natural": 1.0, "slower": 1.07, "faster": 0.94}[intent.pace]
     options["duration_factor"] = length

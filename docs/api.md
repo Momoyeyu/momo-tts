@@ -40,6 +40,8 @@
 
 仅传文件名，不支持路径和网络 URL。原始录音最大 10 MiB。支持 WAV、MP3、FLAC、OGG、M4A、AAC。优先选择 3–10 秒的单声道 PCM16 WAV。GPT-SoVITS 支持 3–10 秒，推荐填写原话。IndexTTS 允许 1–15 秒，忽略原话。`language` 可选 `zh`、`en`、`ja`，默认 `auto` 根据原话文字判断。
 
+**参考音语言和台词语言分别指定。** 用日语参考音说中文时，向 `/v1/references` 提交 `language="ja"`。GPT-SoVITS 填录音的日语原文，IndexTTS 省略 `transcript`。随后向 `/v1/speech` 提交 `language="zh"` 和中文台词。换回日语沿用同一个参考标识。只有汉字的日语原文请显式选 `ja`。
+
 4. 每个请求使用新的 UUID，重用上一步返回的标识。
 
 ```json
@@ -62,9 +64,9 @@
 | `pace` | `natural`、`faster`、`slower` |
 | `scene` | `chat`、`morning`、`day`、`evening`、`night`、`intro`、`preview`、`replay` |
 
-中性台词在夜间采用安静的语气。GPT-SoVITS 通过节奏调整表达，IndexTTS 在中文中使用情绪向量，其他语言保留参考音特征。服务不再调用对话模型。
+中性台词在夜间采用安静的语气。IndexTTS 依据中文、日语分别调整表演强度，英语沿用参考声线。GPT-SoVITS 通过节奏和分句表达。日语参考音合成带重复短语的中文短句时，服务可对这一句只使用音频引导，保留注册时的原文供后续请求使用。两条路径都不额外调用对话模型。
 
-5. 成功响应的 `Content-Type` 为 `audio/pcm`，`X-Momo-Protocol` 为 `momo-tts/v1`。按 `X-Sample-Rate` 指定的采样率播放**单声道 16 位有符号小端**数据。没有 WAV 头。HTTP 分块与采样点无关，接收奇数字节时保留末尾一字节，拼入下一块。GPT-SoVITS 支持声学分块，IndexTTS 每段完成后交付。服务会收短异常的近静音区段，保留自然的换气和轻声。最终流不完整应停止播放，不把残片缓存成回放。
+5. 成功响应的 `Content-Type` 为 `audio/pcm`，`X-Momo-Protocol` 为 `momo-tts/v1`。按 `X-Sample-Rate` 指定的采样率播放**单声道 16 位有符号小端**数据。没有 WAV 头。HTTP 分块与采样点无关，接收奇数字节时保留末尾一字节，拼入下一块。GPT-SoVITS 支持声学分块，IndexTTS 每段完成后交付。服务按表演提示收短过长的近静音区段。需要保留较长停顿时，可传 `pace="slower"` 或保留原文中的省略号。最终流不完整应停止播放，不把残片缓存成回放。
 6. 打断时关闭流并删除请求。服务停止转发，当前不可中断的设备推理可能仍需完成。退出时删除会话。最后一份租约释放且在途流结束后回收模型。仅试听、无租约时有约 12 秒的空闲期。
 
 ## 失败与升级

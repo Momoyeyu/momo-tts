@@ -1,0 +1,14 @@
+[
+  {"language":"ja","text":"あれ、まだ起きてたの？","intent":{"mood":"quiet","scene":"night"}},
+  {"language":"ja","text":"ふふっ、やった！私の勝ち！","intent":{"mood":"bright"}},
+  {"language":"ja","text":"いっしょに考えようか。","intent":{"mood":"comfort"}},
+  {"language":"ja","text":"もう一回、もう一回だけ！","intent":{"mood":"bright"}},
+  {"language":"zh","text":"别点确认，我说的是取消呀。"},
+  {"language":"zh","text":"哎？别走呀，我开玩笑的。","intent":{"mood":"bright"}},
+  {"language":"zh","text":"我还记得，你不吃辣吧？"},
+  {"language":"zh","text":"等等，等等，我也要看。","intent":{"mood":"bright"}},
+  {"language":"zh","text":"你慢慢来，我哪儿也不去。","intent":{"mood":"comfort"}},
+  {"language":"zh","text":"你听，窗外开始下雨了。","intent":{"scene":"night"}},
+  {"language":"zh","text":"让我想想……对，在这儿。","intent":{"pace":"slower"}},
+  {"language":"en","text":"Wait, wait! Cancel that."}
+]

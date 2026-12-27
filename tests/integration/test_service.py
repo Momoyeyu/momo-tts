@@ -23,6 +23,24 @@ PAYLOAD = {
 
 
 class TestWorker(unittest.TestCase):
+    def test_index_repetition_guard_is_internal_and_intent_only(self):
+        seen = []
+
+        def render(*, spk_audio_prompt, text, lang, output_path, **options):
+            self.assertEqual(text, PAYLOAD["input"])
+            self.assertEqual(lang, PAYLOAD["language"])
+            seen.append(options)
+            with wave.open(output_path, "wb") as wav:
+                wav.setparams((1, 2, 22050, 0, "NONE", "PCM"))
+                wav.writeframes(b"ab" * 80)
+
+        with TestClient(worker.create_app(load=lambda: render, key=KEY), headers=AUTH) as client:
+            for request in (PAYLOAD, {**PAYLOAD, "intent": {"mood": "bright"}, "no_repeat_ngram_size": 1}):
+                response = client.post("/v1/audio/speech", json=request)
+                self.assertEqual(response.status_code, 200)
+        self.assertEqual(seen[0], {})
+        self.assertEqual(seen[1]["no_repeat_ngram_size"], 12)
+
     def test_authorized_synthesis_and_ephemeral_reference(self):
         paths = []
 

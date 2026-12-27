@@ -78,7 +78,7 @@ async def synthesize(state, query, voice):
                         raise SpeechError(502, "synthesis_failed", "Inconsistent worker response")
                     rate = hz
                     if pauses is None:
-                        pauses = Pauses(hz)
+                        pauses = Pauses.for_speech(hz, query)
                     if audible := pauses.feed(chunk):
                         yield rate, audible
         if pauses is not None and (tail := pauses.feed(b"", final=True)):
