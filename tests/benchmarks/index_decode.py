@@ -114,7 +114,7 @@ def compare(args):
 
     from momo_tts.audio.phrases import speakable
     from momo_tts.contracts.speech import Intent
-    from momo_tts.engines.index_tts import semantic
+    from momo_tts.engines.index_tts import flow, semantic
     from momo_tts.engines.index_tts.delivery import controls
 
     cases = json.loads(HERE.with_name("sentences.json").read_text())
@@ -123,7 +123,8 @@ def compare(args):
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
     render, startup = load_voice(args.loader)
-    network = render.__wrapped__.__self__.gpt
+    model = render.__wrapped__.__self__
+    network = model.gpt
     fast = network.inference_model
     if not isinstance(fast, semantic.DialogueDecoder):
         raise RuntimeError("Graph not enabled. Verify free VRAM, BF16 and the pinned model revision.")
@@ -157,6 +158,7 @@ def compare(args):
             "duration": duration,
             "rtf": elapsed / duration,
             "peak_allocated_mib": torch.cuda.max_memory_allocated() / 2**20,
+            "peak_reserved_mib": torch.cuda.max_memory_reserved() / 2**20,
         }
 
     if args.startup:
@@ -180,6 +182,48 @@ def compare(args):
         }
 
     check_vocoder("cuda")
+    if args.flow:
+        step = model.s2mel.models["cfm"].decoder.estimator
+        if not isinstance(step, flow.FlowStep):
+            raise RuntimeError("Install the pinned IndexTTS release before testing its acoustic decoder.")
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "output.wav"
+            rows = []
+            for i, case in enumerate(cases):
+                ref = clips[i % 2]
+                # Do not charge either variant for switching reference or building the semantic graph.
+                step.enabled = False
+                measure(fast, cases[0], ref, out)
+                pair = {}
+                for mode in ("stock", "graph") if i % 2 else ("graph", "stock"):
+                    previous = step.owner
+                    step.enabled = mode == "graph"
+                    pair[mode] = measure(fast, case, ref, out)
+                    if mode == "graph":
+                        assert step.enabled and step.owner is not previous, "Flow graph did not run"
+                    assert step.inputs is None and step.output is None and not step.active
+                assert pair["stock"][0] == pair["graph"][0], f"Acoustic PCM mismatch for case {i}"
+                rows.append({name: result[1] for name, result in pair.items()})
+
+            step.enabled = False
+            expected = measure(fast, cases[0], clips[0], out)[0]
+            step.enabled = True
+            with patch.object(flow, "MAX_FRAMES", 1):
+                assert measure(fast, cases[0], clips[0], out)[0] == expected
+            with patch.object(flow, "MIN_FREE", 2**60):
+                assert measure(fast, cases[0], clips[0], out)[0] == expected
+            with patch.object(step, "capture", side_effect=RuntimeError("test")):
+                assert measure(fast, cases[0], clips[0], out)[0] == expected
+                assert not step.enabled and step.owner is None
+        return {
+            "equal_pcm": len(rows),
+            "flow_fallback": True,
+            "median_seconds": {
+                name: statistics.median(row[name]["seconds"] for row in rows) for name in ("stock", "graph")
+            },
+            "samples": rows,
+        }
+
     ordinary = GPT2InferenceModel(
         fast.config,
         fast.transformer,
@@ -236,9 +280,11 @@ if __name__ == "__main__":
     parser.add_argument("--reference", required=True, type=Path)
     parser.add_argument("--second", type=Path)
     parser.add_argument("--seed", type=int, default=1537)
-    parser.add_argument(
-        "--startup", action="store_true", help="Check cold loading and PCM in separate workers"
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--flow", action="store_true", help="Compare the same 25 acoustic steps with and without graph replay"
     )
+    mode.add_argument("--startup", action="store_true", help="Check cold loading and PCM in separate workers")
     parser.add_argument("--loader", choices=["stock", "installed"], help=argparse.SUPPRESS)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args()

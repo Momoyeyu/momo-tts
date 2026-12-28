@@ -2,6 +2,8 @@
 
 import torch
 
+from .flow import FlowStep, supports
+
 
 class AcousticDecoder(torch.nn.Module):
     """Keep the integrator and vocoder in FP32. Accelerate matrix products only.
@@ -14,9 +16,14 @@ class AcousticDecoder(torch.nn.Module):
     def __init__(self, decoder):
         super().__init__()
         self.decoder = decoder
+        if supports(decoder):
+            decoder.estimator = FlowStep(decoder.estimator)
 
     def inference(self, *args, **kwargs):
         with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            step = getattr(self.decoder, "estimator", None)
+            if isinstance(step, FlowStep):
+                return step.solve(self.decoder.inference, *args, **kwargs).float()
             return self.decoder.inference(*args, **kwargs).float()
 
 
