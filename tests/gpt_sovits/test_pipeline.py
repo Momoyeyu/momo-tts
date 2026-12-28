@@ -27,14 +27,18 @@ def pipeline():
             model.empty_cache()
 
     model = SimpleNamespace(
-        prompt_cache={}, run=speak, empty_cache=Mock(), configs=SimpleNamespace(version="v2")
+        t2s_model=SimpleNamespace(model=SimpleNamespace(infer_panel_naive=Mock())),
+        prompt_cache={},
+        run=speak,
+        empty_cache=Mock(),
+        configs=SimpleNamespace(version="v2"),
     )
     return model
 
 
 def test_borrowed_features_belong_to_the_current_language_and_clip():
     model = pipeline()
-    runtime.configure_dialogue(model, Mock())
+    runtime.configure_dialogue(model, Mock(), Mock())
     request = dict(prompt_text="今日", prompt_lang="ja", ref_audio_path="first")
     assert list(model.run(request)) == [("first", "ja")]
     assert "raw_audio" not in model.prompt_cache
@@ -51,7 +55,7 @@ def test_reclaim_cuda_cache_each_time_without_full_gc_on_every_line(monkeypatch)
     release = Mock()
     model = pipeline()
     full = model.empty_cache
-    runtime.configure_dialogue(model, release)
+    runtime.configure_dialogue(model, release, Mock())
     for _ in range(31):
         model.empty_cache()
     full.assert_not_called()
@@ -68,7 +72,7 @@ def test_cancel_and_cleanup_failure_release_the_previous_state():
     model = pipeline()
     full = model.empty_cache
     release = Mock(side_effect=RuntimeError("device changed"))
-    runtime.configure_dialogue(model, release)
+    runtime.configure_dialogue(model, release, Mock())
     data = dict(prompt_text="hello", prompt_lang="en", ref_audio_path="first")
     gen = model.run(data)
     assert next(gen) == ("first", "en")
@@ -82,8 +86,8 @@ def test_cancel_and_cleanup_failure_release_the_previous_state():
 def test_new_pipeline_has_no_shared_counters_or_global_gc_changes():
     a, b = pipeline(), pipeline()
     first, second = a.empty_cache, b.empty_cache
-    runtime.configure_dialogue(a, Mock())
-    runtime.configure_dialogue(b, Mock())
+    runtime.configure_dialogue(a, Mock(), Mock())
+    runtime.configure_dialogue(b, Mock(), Mock())
     for _ in range(32):
         a.empty_cache()
     b.empty_cache()
@@ -95,7 +99,7 @@ def test_other_versions_own_their_waveform_and_cleanup():
     model = pipeline()
     model.configs.version = "v3"
     original, cleanup = model.run, model.empty_cache
-    runtime.configure_dialogue(model, Mock())
+    runtime.configure_dialogue(model, Mock(), Mock())
     assert model.run is original and model.empty_cache is cleanup
 
 
@@ -103,7 +107,7 @@ def test_aborted_read_forces_full_cleanup_and_invalidates_the_reference():
     model = pipeline()
     cleanup = model.empty_cache
     release = Mock()
-    runtime.configure_dialogue(model, release)
+    runtime.configure_dialogue(model, release, Mock())
     gen = model.run(dict(prompt_text="hello", prompt_lang="en", ref_audio_path="current"))
     next(gen)
     with pytest.raises(RuntimeError, match="cancelled after the first frame"):
@@ -113,3 +117,28 @@ def test_aborted_read_forces_full_cleanup_and_invalidates_the_reference():
     assert model.prompt_cache["ref_audio_path"] is None
     assert model.prompt_cache["prompt_text"] is None
     assert "raw_audio" not in model.prompt_cache
+
+
+def test_rebuilt_decoder_is_bound_once_after_model_error():
+    model = pipeline()
+    replacement = SimpleNamespace(model=SimpleNamespace(infer_panel_naive=Mock()))
+    infer = replacement.model.infer_panel_naive
+    original = model.run
+    accelerate = Mock()
+
+    def recovering(request):
+        if request.get("reload"):
+            model.t2s_model = replacement
+            raise RuntimeError("weights reloaded")
+        yield from original(request)
+
+    model.run = recovering
+    runtime.configure_dialogue(model, Mock(), accelerate)
+    with pytest.raises(RuntimeError, match="weights reloaded"):
+        list(model.run({"reload": True}))
+    assert replacement.model.infer_panel_naive.__wrapped__ is infer
+    assert accelerate.call_count == 2
+    request = dict(prompt_text="一緒に", prompt_lang="ja", ref_audio_path="ref")
+    assert list(model.run(request)) == [("ref", "ja")]
+    assert replacement.model.infer_panel_naive.__wrapped__ is infer
+    assert accelerate.call_count == 2

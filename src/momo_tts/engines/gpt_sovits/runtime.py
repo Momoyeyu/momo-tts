@@ -8,13 +8,14 @@ import os
 import sys
 from pathlib import Path
 
-from .chunks import bind_chunks
+from .chunks import bind_chunks, short_cue
 
 UPSTREAM_REVISION = "1d9fe63d2875238bc240bd5e7b8dacaee73f8396"
 UPSTREAM_API_SHA256 = "7c1300f5cba7173f59825045c80bb8fb3d22b7cde94b26529128a03241bf7339"
 
-# The token cursor contract is specific to these two unmodified upstream files.
+# The stream cursor and short-utterance layout depend on these unmodified files.
 _STREAM_SOURCES = {
+    "TTS_infer_pack/TextPreprocessor.py": "3628df1ea494ad8d78fe5d4c1266175cb6bb1650c971dbd953fcd3ba87d80548",
     "AR/models/t2s_model.py": "e0f0e9fb97e2c0d8f4f80ec4d4c5427607242923770bfa81e776e18121f7b7a9",
     "TTS_infer_pack/TTS.py": "9566a09517b1ad0858b0cd008013380e770cfd779a035e52c3dcf6cdd8c26bb0",
 }
@@ -55,13 +56,20 @@ def prepare_config(models: Path, cache: Path) -> Path:
     return path
 
 
-def configure_dialogue(pipeline, release_cuda):
+def configure_dialogue(pipeline, release_cuda, accelerate):
     """Keep v2 speaker features across successful requests under the upstream lock."""
     if pipeline.configs.version != "v2":
         return
     full_cleanup = pipeline.empty_cache
     original = pipeline.run
     count = 0
+    cue_length = 0
+
+    def prepare_decoder():
+        bind_chunks(pipeline, lambda: cue_length)
+        accelerate(pipeline)
+
+    prepare_decoder()
 
     def cleanup():
         nonlocal count
@@ -79,16 +87,20 @@ def configure_dialogue(pipeline, release_cuda):
         full_cleanup()
 
     def run(inputs):
+        nonlocal cue_length
         cache = pipeline.prompt_cache
+        decoder_id = id(pipeline.t2s_model)
         # The pinned non-semantic streaming path checks only the text. Identical
         # kanji can have different readings when the prompt language changes.
         if cache.get("prompt_lang") != inputs.get("prompt_lang"):
             cache["prompt_text"] = None
         completed = False
         try:
+            cue_length = short_cue(inputs)
             yield from original(inputs)
             completed = True
         finally:
+            cue_length = 0
             # v2 does not need the original waveform after feature extraction.
             cache.pop("raw_audio", None)
             cache.pop("raw_sr", None)
@@ -97,6 +109,10 @@ def configure_dialogue(pipeline, release_cuda):
                 # matching spectrum or path. Force a full re-encode on retry.
                 cache["ref_audio_path"] = None
                 cache["prompt_text"] = None
+                # Upstream can rebuild both models while handling a failed
+                # utterance. The replacement needs its own stream adapter.
+                if pipeline.t2s_model is not None and id(pipeline.t2s_model) != decoder_id:
+                    prepare_decoder()
 
     pipeline.run = run
     pipeline.empty_cache = cleanup
@@ -140,9 +156,7 @@ def load_upstream():
         sys.argv = previous
     from .stream_decode import accelerate
 
-    bind_chunks(module.tts_pipeline)
-    accelerate(module.tts_pipeline)
-    configure_dialogue(module.tts_pipeline, torch.cuda.empty_cache)
+    configure_dialogue(module.tts_pipeline, torch.cuda.empty_cache, accelerate)
     # APP contains upstream administrative routes but is never mounted or served.
     # Its handler owns the inference lock, dispatched threads and stream generator.
     return module.tts_handle

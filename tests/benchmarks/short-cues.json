@@ -1,0 +1,19 @@
+[
+  {"language":"zh","text":"别怕。","intent":{"mood":"comfort"}},
+  {"language":"zh","text":"出发！","intent":{"mood":"bright"}},
+  {"language":"zh","text":"不许看！","intent":{"mood":"bright"}},
+  {"language":"zh","text":"先别按。"},
+  {"language":"zh","text":"我听着？","intent":{"mood":"quiet"}},
+  {"language":"zh","text":"我才没有。","intent":{"mood":"bright"}},
+  {"language":"zh","text":"别忘带伞","intent":{"mood":"comfort","pace":"slower"}},
+  {"language":"zh","text":"你刚刚笑了!","intent":{"mood":"bright","pace":"faster"}},
+  {"language":"zh","text":"先不要关机！"},
+  {"language":"zh","text":"别点旁边那个！"},
+  {"language":"zh","text":"嗯。","intent":{"mood":"quiet"}},
+  {"language":"zh","text":"你怎么还不睡呀？","intent":{"mood":"quiet"}},
+  {"language":"zh","text":"别点，先等等。"},
+  {"language":"zh","text":"还有3分钟。"},
+  {"language":"zh","text":"打开QQ？"},
+  {"language":"ja","text":"ねえ、まだ起きてる？","intent":{"mood":"quiet"}},
+  {"language":"en","text":"Wait for me!"}
+]
