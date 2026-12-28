@@ -6,6 +6,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -65,6 +66,7 @@ def configure_dialogue(pipeline, release_cuda, accelerate):
     original = pipeline.run
     count = 0
     current_line = None
+    checked_english = False
 
     def prepare_decoder():
         bind_chunks(pipeline, lambda: current_line)
@@ -88,7 +90,7 @@ def configure_dialogue(pipeline, release_cuda, accelerate):
         full_cleanup()
 
     def run(inputs):
-        nonlocal current_line
+        nonlocal current_line, checked_english
         cache = pipeline.prompt_cache
         decoder_id = id(pipeline.t2s_model)
         # The pinned non-semantic streaming path checks only the text. Identical
@@ -97,6 +99,9 @@ def configure_dialogue(pipeline, release_cuda, accelerate):
             cache["prompt_text"] = None
         completed = False
         try:
+            if not checked_english and _needs_inflection(inputs):
+                _prepare_inflection()
+                checked_english = True
             current_line = dialogue_line(inputs)
             if current_line and current_line.mixed:
                 # v2 can drop the full-width comma at the English/Chinese
@@ -123,11 +128,19 @@ def configure_dialogue(pipeline, release_cuda, accelerate):
     pipeline.empty_cache = cleanup
 
 
+def _needs_inflection(inputs):
+    # A Latin word can occur in either half of a code-switched request.
+    return any(
+        inputs.get(language) == "en" or re.search(r"[A-Za-z]", inputs.get(text) or "")
+        for text, language in (("text", "text_lang"), ("prompt_text", "prompt_lang"))
+    )
+
+
 def _prepare_inflection():
     # English and code-switched inputs import inflect through g2p-en. Ordinarily
     # each @typechecked method recompiles the same source separately. Typeguard
     # can instrument it once, with a distinct bytecode cache. Limit this hook
-    # to the pinned worker dependencies, before the model accepts requests.
+    # to the English library under the upstream per-pipeline request lock.
     if "inflect" in sys.modules or not __debug__:
         return
     try:
@@ -165,7 +178,6 @@ def load_upstream():
     import nltk
 
     nltk.data.path.insert(0, str(models / "nltk_data"))
-    _prepare_inflection()
     worker_port = os.environ.get("MOMO_TTS_WORKER_PORT")
     config = prepare_config(models, cache / "workers" / worker_port if worker_port else cache)
     os.chdir(root)

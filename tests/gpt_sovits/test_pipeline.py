@@ -142,3 +142,29 @@ def test_rebuilt_decoder_is_bound_once_after_model_error():
     assert list(model.run(request)) == [("ref", "ja")]
     assert replacement.model.infer_panel_naive.__wrapped__ is infer
     assert accelerate.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "reading",
+    [
+        {"text": "Come in."},
+        {"text": "OK，别走。"},
+        {"text_lang": "en", "text": "123"},
+        {"prompt_lang": "en"},
+        {"prompt_text": "ねえ、momo。"},
+    ],
+)
+def test_prepare_english_only_at_first_use_in_either_text(monkeypatch, reading):
+    prepare = Mock()
+    monkeypatch.setattr(runtime, "_prepare_inflection", prepare)
+    model = pipeline()
+    runtime.configure_dialogue(model, Mock(), Mock())
+    args = dict(
+        prompt_text="今日", prompt_lang="ja", ref_audio_path="first", text="おかえり。", text_lang="ja"
+    )
+    for line in (args, {**args, "text": "你好。", "text_lang": "zh"}):
+        assert list(model.run(line)) == [("first", "ja")]
+    prepare.assert_not_called()
+    for _ in range(2):
+        assert list(model.run({**args, **reading})) == [("first", reading.get("prompt_lang", "ja"))]
+    prepare.assert_called_once_with()
