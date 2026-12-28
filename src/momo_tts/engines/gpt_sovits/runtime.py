@@ -4,6 +4,7 @@ import gc
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -122,6 +123,24 @@ def configure_dialogue(pipeline, release_cuda, accelerate):
     pipeline.empty_cache = cleanup
 
 
+def _prepare_inflection():
+    # English and code-switched inputs import inflect through g2p-en. Ordinarily
+    # each @typechecked method recompiles the same source separately. Typeguard
+    # can instrument it once, with a distinct bytecode cache. Limit this hook
+    # to the pinned worker dependencies, before the model accepts requests.
+    if "inflect" in sys.modules or not __debug__:
+        return
+    try:
+        from typeguard import install_import_hook
+
+        with install_import_hook("inflect"):
+            importlib.import_module("inflect")
+    except Exception as exc:
+        # A different Python loader may not support source instrumentation.
+        # Keep Japanese/Chinese usable and let upstream import on demand.
+        logging.getLogger(__name__).debug("Deferred English inflection (%s)", type(exc).__name__)
+
+
 def load_upstream():
     from .resources import verify_resources
 
@@ -146,6 +165,7 @@ def load_upstream():
     import nltk
 
     nltk.data.path.insert(0, str(models / "nltk_data"))
+    _prepare_inflection()
     worker_port = os.environ.get("MOMO_TTS_WORKER_PORT")
     config = prepare_config(models, cache / "workers" / worker_port if worker_port else cache)
     os.chdir(root)
