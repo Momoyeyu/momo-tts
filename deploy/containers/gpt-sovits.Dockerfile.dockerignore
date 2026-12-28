@@ -10,3 +10,4 @@
 !src/momo_tts/contracts/*.py
 !src/momo_tts/audio/*.py
 !tests/gpt_sovits/*.py
+!tests/benchmarks/short-cues.json

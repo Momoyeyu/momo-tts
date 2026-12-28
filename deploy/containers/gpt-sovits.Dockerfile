@@ -17,6 +17,7 @@ RUN --mount=type=cache,target=/root/.cache/pip pip install --index-url "$PIP_IND
 COPY src/momo_tts/ ./src/momo_tts/
 COPY pyproject.toml ./
 COPY tests/gpt_sovits ./tests/gpt_sovits
+COPY tests/benchmarks/short-cues.json ./tests/benchmarks/short-cues.json
 RUN python -m pytest -q
 
 FROM http-runtime AS inference-build
