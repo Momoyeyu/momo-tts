@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from .chunks import bind_chunks, short_cue
+from .chunks import bind_chunks, dialogue_line
 
 UPSTREAM_REVISION = "1d9fe63d2875238bc240bd5e7b8dacaee73f8396"
 UPSTREAM_API_SHA256 = "7c1300f5cba7173f59825045c80bb8fb3d22b7cde94b26529128a03241bf7339"
@@ -63,10 +63,10 @@ def configure_dialogue(pipeline, release_cuda, accelerate):
     full_cleanup = pipeline.empty_cache
     original = pipeline.run
     count = 0
-    cue_length = 0
+    current_line = None
 
     def prepare_decoder():
-        bind_chunks(pipeline, lambda: cue_length)
+        bind_chunks(pipeline, lambda: current_line)
         accelerate(pipeline)
 
     prepare_decoder()
@@ -87,7 +87,7 @@ def configure_dialogue(pipeline, release_cuda, accelerate):
         full_cleanup()
 
     def run(inputs):
-        nonlocal cue_length
+        nonlocal current_line
         cache = pipeline.prompt_cache
         decoder_id = id(pipeline.t2s_model)
         # The pinned non-semantic streaming path checks only the text. Identical
@@ -96,11 +96,15 @@ def configure_dialogue(pipeline, release_cuda, accelerate):
             cache["prompt_text"] = None
         completed = False
         try:
-            cue_length = short_cue(inputs)
+            current_line = dialogue_line(inputs)
+            if current_line and current_line.mixed:
+                # v2 can drop the full-width comma at the English/Chinese
+                # boundary. Change only the worker's private spoken copy.
+                inputs = dict(inputs, text=inputs["text"].replace("，", ", ", 1))
             yield from original(inputs)
             completed = True
         finally:
-            cue_length = 0
+            current_line = None
             # v2 does not need the original waveform after feature extraction.
             cache.pop("raw_audio", None)
             cache.pop("raw_sr", None)

@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from momo_tts.engines.gpt_sovits.chunks import short_cue
+from momo_tts.engines.gpt_sovits.chunks import dialogue_line
 from momo_tts.engines.gpt_sovits.runtime import configure_dialogue
 
 REQUEST = {
@@ -22,7 +22,7 @@ REQUEST = {
 @pytest.mark.parametrize("ending", ["", "。", "！", "？", ".", "!", "?"])
 @pytest.mark.parametrize("text", ["别怕", "不许看", "我才没有", "你刚刚笑了", "别点旁边那个"])
 def test_short_cue_only_counts_characters(text, ending):
-    assert short_cue(dict(REQUEST, text=text + ending)) == len(text)
+    assert dialogue_line(dict(REQUEST, text=text + ending)).mandarin == len(text)
 
 
 @pytest.mark.parametrize(
@@ -60,7 +60,7 @@ def test_short_cue_only_counts_characters(text, ending):
     ],
 )
 def test_leave_unsupported_requests_alone(update):
-    assert short_cue({**REQUEST, **update}) == 0
+    assert dialogue_line({**REQUEST, **update}) is None
 
 
 class Row:
@@ -101,6 +101,7 @@ def fixture():
         yield None, True
 
     def run(inputs):
+        pipe.last_input = inputs
         v = inputs["args"]
         yield from model.infer_panel_naive(
             *v, max_len=v[0].shape[-1], streaming_mode=True, mute_emb_sim_matrix=object()
@@ -184,6 +185,81 @@ def test_cancel_and_other_pipelines_do_not_inherit_the_cue():
     assert pipe.prompt_cache["prompt_text"] is None
 
 
+@pytest.mark.parametrize(
+    "text,count",
+    [
+        ("Hi，我是 默默", 4),
+        ("No，先别按。", 3),
+        ("OK， 行吧！", 2),
+        ("hello，今天辛苦了", 5),
+        ("Wait，等我一小会儿？", 6),
+    ],
+)
+def test_leading_word_keeps_every_target_phone_and_only_rewrites_the_spoken_copy(text, count):
+    pipe, seen = fixture()
+    prompt = pipe.prompt_cache.copy()
+    width = 13 + 4 + 2 * count + 1
+    args = (Row(1, width), Lengths(width), Row(1, 120), Row(1, 1024, width))
+    request = dict(REQUEST, text=text, args=args)
+    line = dialogue_line(request)
+    assert line.mixed and line.mandarin == count and not line.reaction
+    assert list(pipe.run(request)) == [(None, True)]
+    (phones, lengths, semantic, bert), options = seen.pop()
+    assert phones.begin == bert.begin == 13
+    assert lengths.count == options["max_len"] == phones.shape[-1] == bert.shape[-1] == width - 13
+    assert (semantic.shape, semantic.begin) == ((1, 12), 103)
+    assert pipe.last_input == dict(request, text=text.replace("，", ", ", 1))
+    assert pipe.prompt_cache == prompt and request["text"] == text
+    list(pipe.run(dict(request, text_lang="ja")))
+    assert seen.pop()[0] == args
+    assert pipe.last_input["text"] == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A，好的",
+        "Please，别走",
+        "No，行",
+        "OK，等一下再去吃饭",
+        "No，别、别走",
+        "OK， 等1秒",
+        "Hi,你好",
+        "Hi，先等。再走",
+        "Hi，等我！!",
+        "Stop，  我  先  看  看",
+        "OK，\t先等等",
+        "Hi，起床\n",
+    ],
+)
+def test_do_not_guess_a_mixed_language_boundary(text):
+    assert dialogue_line(dict(REQUEST, text=text)) is None
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"speed_factor": 0.95},
+        {"streaming_mode": False},
+        {"fixed_length_chunk": True},
+        {"text_split_method": "cut5"},
+        {"prompt_lang": "zh"},
+        {"prompt_text": ""},
+    ],
+)
+def test_mixed_line_uses_normal_path_outside_the_streaming_policy(update):
+    request = dict(REQUEST, text="Hi，早上好。", **update)
+    assert dialogue_line(request) is None
+
+
+@pytest.mark.parametrize("width", [13, 20])
+def test_skip_shortening_if_initial_word_has_no_phones(width):
+    pipe, seen = fixture()
+    args = (Row(1, width), Lengths(width), Row(1, 120), Row(1, 1024, width))
+    list(pipe.run(dict(REQUEST, text="Hi，早上好。", args=args)))
+    assert seen.pop()[0] == args
+
+
 def test_benchmark_uses_the_real_utterance_policy_and_original_recording():
     import json
     from pathlib import Path
@@ -206,5 +282,6 @@ def test_benchmark_uses_the_real_utterance_policy_and_original_recording():
         # api_v2.py converts mode 2 to adaptive streaming before calling run().
         params = request.model_dump()
         params.update(streaming_mode=True, fixed_length_chunk=False)
-        lengths.append(short_cue(params))
+        line = dialogue_line(params)
+        lengths.append(line.mandarin if line else 0)
     assert lengths == [2, 2, 3, 3, 3, 4, 4, 5, 5, 6] + [0] * 7

@@ -3,6 +3,9 @@
 import re
 from contextlib import closing
 from functools import wraps
+from typing import NamedTuple
+
+from .reactions import reaction_kind, recover
 
 
 def _new_tokens(stream):
@@ -35,32 +38,55 @@ def _new_tokens(stream):
 _CONTEXT_START = 17
 _CONTEXT_END = 5
 _SHORT_HAN = re.compile(r"([一-鿿]{2,6})[。？！.!?]?")
+# One initial Latin word, a real comma, and two to six Mandarin characters.
+_MIXED = re.compile(r"[A-Za-z]{2,5}， *([一-鿿](?: *[一-鿿]){1,5})[。？！.!?]?")
 
 
-def short_cue(inputs) -> int:
-    """Return the number of Mandarin characters for a single eligible v2 cue."""
+class Line(NamedTuple):
+    """Decoder policy for one utterance, never the recording or transcript."""
+
+    mandarin: int = 0
+    reaction: int = 0
+    mixed: bool = False
+
+
+def dialogue_line(inputs) -> Line | None:
     if (
-        inputs.get("text_lang") != "zh"
+        inputs.get("text_lang") not in ("zh", "ja")
         or inputs.get("prompt_lang") != "ja"
         or not (inputs.get("prompt_text") or "").strip()
         or inputs.get("text_split_method") != "cut0"
         or inputs.get("streaming_mode") is not True
         or inputs.get("fixed_length_chunk")
     ):
-        return 0
-    match = _SHORT_HAN.fullmatch(inputs.get("text", ""))
-    return len(match[1]) if match else 0
+        return None
+    text = inputs.get("text") or ""
+    if inputs["text_lang"] == "zh":
+        if match := _SHORT_HAN.fullmatch(text):
+            return Line(mandarin=len(match[1]))
+        if len(text) <= 12 and inputs.get("speed_factor", 1.0) >= 0.96 and (match := _MIXED.fullmatch(text)):
+            return Line(mandarin=len(match[1].replace(" ", "")), mixed=True)
+        return None
+    if inputs.get("speed_factor", 1.0) >= 0.96 and (kind := reaction_kind(text)):
+        return Line(reaction=kind)
+    return None
 
 
-def _condition(args, prefix, chars):
+def _condition(args, prefix, line):
     if not prefix or len(args) != 4:
         return args
     phones, lengths, prompt, bert = args
     # The pinned text frontend inserts a full stop before fewer than four
     # characters. Expect two phones per syllable and a final punctuation mark.
     # If normalization changed that layout, never risk removing real speech.
-    start = prefix + int(chars < 4)
-    width = start + 2 * chars + 1
+    start = prefix + int(not line.mixed and line.mandarin < 4)
+    width = start + 2 * line.mandarin + 1
+    if line.mixed and len(phones.shape) == 2:
+        # English has a variable number of phones. Preserve the complete
+        # target, including all pauses. Require room for the initial word.
+        if phones.shape[1] < width + 1:
+            return args
+        width = phones.shape[1]
     if (
         prompt is None
         or len(prompt.shape) != 2
@@ -76,7 +102,7 @@ def _condition(args, prefix, chars):
     return phones[:, start:], lengths - start, prompt[:, -_CONTEXT_START:-_CONTEXT_END], bert[:, :, start:]
 
 
-def bind_chunks(pipeline, cue_length=lambda: 0):
+def bind_chunks(pipeline, line=lambda: None):
     if pipeline.configs.version != "v2":
         return
     model = pipeline.t2s_model.model
@@ -86,13 +112,18 @@ def bind_chunks(pipeline, cue_length=lambda: 0):
     def decode(*args, **kwargs):
         if not kwargs.get("streaming_mode") or kwargs.get("mute_emb_sim_matrix") is None:
             return infer(*args, **kwargs)
-        chars = cue_length()
-        if chars:
+        current = line()
+        if current is None:
+            return _new_tokens(infer(*args, **kwargs))
+        if current.mandarin:
             prefix = len(pipeline.prompt_cache.get("phones") or ())
-            conditioned = _condition(args, prefix, chars)
+            conditioned = _condition(args, prefix, current)
             if conditioned is not args:
                 args = conditioned
                 kwargs["max_len"] = args[0].shape[1]
+        if current.reaction:
+            silence = pipeline.configs.mute_tokens["v2"]
+            return _new_tokens(recover(infer, args, kwargs, silence, current.reaction))
         return _new_tokens(infer(*args, **kwargs))
 
     model.infer_panel_naive = decode
