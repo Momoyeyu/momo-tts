@@ -50,8 +50,9 @@ def test_benchmark_only_counts_internal_gaps(rate):
     assert speech["gap_ms"](sound * 4 + sound[:62], rate) == 0
 
 
-def test_dialogue_benchmark_examples_follow_public_schema():
-    examples = json.loads((BENCH / "dialogue.json").read_text(encoding="utf-8"))
+@pytest.mark.parametrize("suite", ["dialogue", "performance"])
+def test_dialogue_benchmark_examples_follow_public_schema(suite):
+    examples = json.loads((BENCH / f"{suite}.json").read_text(encoding="utf-8"))
     rows = [
         SpeechRequest(
             request_id="ec62f83a-6097-4c46-8a04-acfb33543648",
@@ -62,3 +63,13 @@ def test_dialogue_benchmark_examples_follow_public_schema():
     ]
     assert {row.language for row in rows} == {"zh", "ja", "en"}
     assert {row.intent.delivery for row in rows} == {"neutral", "comfort", "bright", "quiet"}
+
+
+def test_performance_benchmark_compares_one_line_and_repeats_it_after_switching_languages():
+    examples = json.loads((BENCH / "performance.json").read_text(encoding="utf-8"))
+    assert len(examples) == 13
+    opening = examples[:4]
+    assert [case["intent"]["mood"] for case in opening] == ["neutral", "bright", "quiet", "comfort"]
+    assert all(case["language"] == "ja" and case["text"] == opening[0]["text"] for case in opening)
+    assert examples[-1] == opening[0]
+    assert {case["language"] for case in examples[4:-1]} == {"ja", "zh", "en"}

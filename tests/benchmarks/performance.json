@@ -1,0 +1,15 @@
+[
+  {"language":"ja","text":"おかえり。待ってたよ。","intent":{"mood":"neutral"}},
+  {"language":"ja","text":"おかえり。待ってたよ。","intent":{"mood":"bright"}},
+  {"language":"ja","text":"おかえり。待ってたよ。","intent":{"mood":"quiet"}},
+  {"language":"ja","text":"おかえり。待ってたよ。","intent":{"mood":"comfort"}},
+  {"language":"ja","text":"あ、待って。"},
+  {"language":"ja","text":"そこ、まだ触らないでね。"},
+  {"language":"ja","text":"うそ。","intent":{"mood":"bright"}},
+  {"language":"ja","text":"ごめんね、ちょっと、からかいたくなっちゃって。","intent":{"mood":"bright"}},
+  {"language":"ja","text":"え、もう行くの？あと一分、だめ？","intent":{"mood":"quiet"}},
+  {"language":"zh","text":"别点旁边那个！"},
+  {"language":"zh","text":"别怕。","intent":{"mood":"comfort"}},
+  {"language":"en","text":"Wait, don't press it yet."},
+  {"language":"ja","text":"おかえり。待ってたよ。","intent":{"mood":"neutral"}}
+]
