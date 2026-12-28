@@ -54,7 +54,7 @@ def test_benchmark_only_counts_internal_gaps(rate):
     assert speech["gap_ms"](sound * 4 + sound[:62], rate) == 0
 
 
-@pytest.mark.parametrize("suite", ["dialogue", "performance"])
+@pytest.mark.parametrize("suite", ["dialogue", "performance", "reactions"])
 def test_dialogue_benchmark_examples_follow_public_schema(suite):
     examples = json.loads((BENCH / f"{suite}.json").read_text(encoding="utf-8"))
     rows = [

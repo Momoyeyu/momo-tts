@@ -1,0 +1,19 @@
+[
+  {"language":"ja","text":"あ、待って。"},
+  {"language":"ja","text":"ん？","intent":{"mood":"quiet"}},
+  {"language":"ja","text":"あ、どうしよう。","intent":{"mood":"comfort"}},
+  {"language":"ja","text":"うっ、ずるい！","intent":{"mood":"bright"}},
+  {"language":"ja","text":"わあ、楽しみ！","intent":{"mood":"bright"}},
+  {"language":"ja","text":"ね、ね、こっち。"},
+  {"language":"ja","text":"えー、もう？"},
+  {"language":"ja","text":"あ、待って。","intent":{"pace":"slower"}},
+  {"language":"zh","text":"No，先别点！"},
+  {"language":"zh","text":"OK，听你的。","intent":{"mood":"quiet"}},
+  {"language":"zh","text":"Wait，等我一下。"},
+  {"language":"zh","text":"Yes，我做到了。","intent":{"mood":"bright"}},
+  {"language":"zh","text":"Lucy，明天见。"},
+  {"language":"zh","text":"Hi，我是 阿木。"},
+  {"language":"zh","text":"No, 先别点！"},
+  {"language":"en","text":"Wait, I’m not ready yet."},
+  {"language":"ja","text":"あ、待って。"}
+]
