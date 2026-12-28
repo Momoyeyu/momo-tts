@@ -284,4 +284,73 @@ def test_benchmark_uses_the_real_utterance_policy_and_original_recording():
         params.update(streaming_mode=True, fixed_length_chunk=False)
         line = dialogue_line(params)
         lengths.append(line.mandarin if line else 0)
-    assert lengths == [2, 2, 3, 3, 3, 4, 4, 5, 5, 6] + [0] * 7
+    assert lengths == [2, 2, 3, 3, 3, 4, 4, 5, 5, 6, 0, 0, 5, 0, 0, 0, 0]
+
+
+@pytest.mark.parametrize("comma", ["，", ","])
+@pytest.mark.parametrize(
+    "lead,tail",
+    [
+        ("嗯", "我听到了"),
+        ("等下", "先别关"),
+        ("慢点说", "不着急"),
+        ("今天好累", "想睡觉了"),
+        ("我刚才听见了", "再来一次"),
+    ],
+)
+def test_a_mandarin_comma_is_kept_with_both_clauses_and_the_original_voice(comma, lead, tail):
+    pipe, calls = fixture()
+    text = lead + comma + tail + "。"
+    expected = 2 * (len(lead) + len(tail)) + 2
+    first_target = 13 + int(len(lead) < 4)
+    width = first_target + expected
+    inputs = (Row(1, width), Lengths(width), Row(1, 120), Row(1, 1024, width))
+    request = dict(REQUEST, text=text, args=inputs)
+    before = pipe.prompt_cache.copy()
+    assert list(pipe.run(request)) == [(None, True)]
+    (phones, lengths, semantic, bert), options = calls.pop()
+    assert phones.begin == bert.begin == first_target
+    assert phones.shape[-1] == bert.shape[-1] == lengths.count == options["max_len"] == expected
+    assert (semantic.shape, semantic.begin) == ((1, 12), 103)
+    assert pipe.last_input == request and pipe.prompt_cache == before
+    # The next request can opt out without replacing the cached voice.
+    list(pipe.run(dict(request, speed_factor=0.90)))
+    assert calls.pop()[0] == inputs
+
+
+@pytest.mark.parametrize("width", [26, 27, 29, 30])
+def test_mismatched_comma_layout_never_discards_the_lead(width):
+    pipe, calls = fixture()
+    args = (Row(1, width), Lengths(width), Row(1, 120), Row(1, 1024, width))
+    request = dict(REQUEST, text="等一下，先别点。", args=args)
+    assert list(pipe.run(request)) == [(None, True)]
+    sent, options = calls.pop()
+    assert sent == args and options["max_len"] == width
+
+
+@pytest.mark.parametrize(
+    "lang,text",
+    [
+        ("zh", "好，行。"),
+        ("zh", "收到，明天记得提醒我去公园。"),
+        ("zh", "嗯，…要再试吗？"),
+        ("zh", "别点，那个，先等等。"),
+        ("zh", "走吧，等 1 分钟。"),
+        ("zh", "好吧，先别走\n"),
+        ("ja", "おかえり……待ってたよ。"),
+        ("ja", "ああ、待って、そこ、ダメ。"),
+        ("ja", "約束！"),
+        ("ja", "えっ？…いたの？"),
+        ("ja", "ねえ、明日の朝ごはんはなににしようか？"),
+    ],
+)
+def test_unrelated_dialogue_uses_the_pinned_decoder(lang, text):
+    assert dialogue_line(dict(REQUEST, text=text, text_lang=lang)) is None
+
+
+@pytest.mark.parametrize(
+    "text", ["おかえり。", "ね、もう一回だけ。", "えへへ、どう？", "ふふん。ごまかしても、だめ。"]
+)
+def test_stall_protection_is_independent_of_the_japanese_reaction_retry(text):
+    line = dialogue_line(dict(REQUEST, text=text, text_lang="ja"))
+    assert line is not None and line.reaction == 0 and not line.mandarin

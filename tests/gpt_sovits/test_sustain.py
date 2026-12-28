@@ -393,3 +393,92 @@ def test_mixed_policy_cannot_restart_an_incomplete_or_multi_clause_decoder(packe
     stream, calls, closed = mixed(packets)
     assert list(stream) == packets
     assert len(calls) == 1 and closed == [0]
+
+
+def two_clauses(*packets, characters=6, limit=1500, profile=(5, 0.9, 0.77)):
+    from momo_tts.engines.gpt_sovits.reactions import recover_mandarin
+
+    calls, closed = [], []
+
+    def infer(*args, **options):
+        assert len(calls) == len(closed)
+        n = len(calls)
+        calls.append((args, options))
+        try:
+            yield from packets[n]
+        finally:
+            closed.append(n)
+
+    options = dict(top_k=profile[0], top_p=profile[1], temperature=profile[2], early_stop_num=limit)
+    return recover_mandarin(infer, ("phones", "features"), options, 5, characters), calls, closed
+
+
+@pytest.mark.parametrize("characters", range(5, 11))
+@pytest.mark.parametrize("offset,replace", [(-1, True), (0, False), (1, False)])
+@pytest.mark.parametrize("short", [False, True])
+def test_two_clause_bounds_are_for_recovery_not_cropping(characters, offset, replace, short):
+    maximum = 10 * characters + 35
+    count = 4 * characters + 3 + offset if short else maximum - offset
+    original = Tokens([2] * count)
+    second = Tokens([3, 4] * 24)
+    result, calls, closed = two_clauses([(original, True)], [(second, True)], characters=characters)
+    assert list(result) == [(second if replace else original, True)]
+    assert closed == ([0, 1] if replace else [0])
+    if replace:
+        assert calls[0][0] == calls[1][0]
+        assert calls[1][1]["early_stop_num"] == maximum
+        assert calls[1][1]["chunk_length"] == maximum + 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        [],
+        [(None, True)],
+        [(Tokens([4, 2] * 12), True)],
+        [(Tokens([4, 2] * 48), True)],
+        [(Tokens([5] * 80), True)],
+        [(Tokens([4, 2] * 21), False)],
+    ],
+)
+def test_unusable_redraw_keeps_the_whole_spoken_sentence(failure):
+    first = [(Tokens([5] * 145), False), (None, True)]
+    output, calls, closed = two_clauses(first, failure)
+    assert list(output) == first
+    assert len(calls) == 2 and closed == [0, 1]
+
+
+def test_unusually_long_chunk_with_only_eos_left_can_still_recover():
+    first = [(Tokens([5] * 145), False), (None, True)]
+    second = Tokens([2, 3] * 29)
+    result, calls, closed = two_clauses(first, [(second, True)], limit=63)
+    assert list(result) == [(second, True)] and closed == [0, 1]
+    assert calls[1][1]["early_stop_num"] == 63
+
+
+def test_no_redraw_before_cancellation_or_after_a_packet_was_sent():
+    piece = Tokens([5] * 8)
+
+    def packet():
+        yield piece, False
+        pytest.fail("read ahead into live speech")
+
+    result, calls, closed = two_clauses(packet())
+    assert next(result) == (piece, False)
+    result.close()
+    assert closed == [0] and len(calls) == 1
+    chunks = [(piece, False), (Tokens([4] * 172), True)]
+    result, calls, closed = two_clauses(chunks)
+    assert list(result) == chunks and len(calls) == 1
+    chunks = [(Tokens([4] * 172), False), (piece, False), (None, True)]
+    result, calls, closed = two_clauses(chunks)
+    assert list(result) == chunks and len(calls) == 1
+
+
+@pytest.mark.parametrize("profile", [(5, 0.90, 0.77), (8, 0.92, 0.98), (15, 1.0, 1.0), (3, 0.80, 0.60)])
+def test_first_take_only_tunes_the_two_standard_profiles(profile):
+    valid = [(Tokens([3, 4] * 25), True)]
+    result, calls, closed = two_clauses(valid, profile=profile)
+    assert list(result) == valid and closed == [0]
+    observed = tuple(calls[0][1][k] for k in ("top_k", "top_p", "temperature"))
+    assert observed == ((8, 0.94, 0.95) if profile[:2] in [(5, 0.9), (8, 0.92)] else profile)

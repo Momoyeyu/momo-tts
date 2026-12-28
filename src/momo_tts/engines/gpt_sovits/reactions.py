@@ -1,4 +1,4 @@
-"""Bounded pre-playback recovery for short GPT-SoVITS v2 dialogue."""
+"""Guard short GPT-SoVITS v2 dialogue against stalled codes and premature endings."""
 
 import re
 from contextlib import closing
@@ -103,21 +103,20 @@ def recover(infer, args, options, silence, groups):
     yield (other, True) if other is not None else first
 
 
-def recover_mixed(infer, args, options, silence):
-    """Only reconsider a six-second opener before any packet reaches the player."""
+def _check_take(infer, args, options, silence, *, minimum, maximum, limit, temperature):
+    """Inspect only takes that can still be replaced without a rewind."""
     with closing(infer(*args, **options)) as stream:
         first = next(stream, None)
         if first is None:
             return
-        tokens, final = first
-        if tokens is None or tokens.shape[1] < 150:
+        codes, final = first
+        # Hand the first ordinary packet straight through, even if short.
+        if codes is None or (codes.shape[1] <= maximum and (not final or codes.shape[1] >= minimum)):
             yield first
             yield from stream
             return
-
-        # For one short word and at most six Han characters, the comma
-        # sometimes produces a long vowel before the second clause.
-        # Keep at most one tail packet. Never interleave decoder states.
+        # A long opener may already contain the whole sentence, with just
+        # an EOS/overlap flush left. Read at most one packet before deciding.
         tail = None if final else next(stream, None)
         if not final and (tail is None or not tail[1]):
             yield first
@@ -125,10 +124,81 @@ def recover_mixed(infer, args, options, silence):
                 yield tail
             yield from stream
             return
-    other = _redraw(infer, args, options, silence, 93, temperature=0.94)
-    if other is not None:
+
+    other = _redraw(infer, args, options, silence, limit, temperature=temperature)
+    if other is not None and other.shape[1] >= minimum:
         yield other, True
     else:
         yield first
         if tail is not None:
             yield tail
+
+
+def recover_mixed(infer, args, options, silence):
+    """A short initial English word and up to six Han characters."""
+    return _check_take(infer, args, options, silence, minimum=0, maximum=149, limit=93, temperature=0.94)
+
+
+def avoid_stall(model, source):
+    """Break a v2 self-loop in the current take, even after a packet left.
+
+    The pinned decoder embeds the full prompt once and then the single most
+    recent code. After a long identical run, exclude just that code from the
+    next few predictions. Never drop a frame, force EOS, or replay the prefix.
+    """
+    embedding = getattr(model, "ar_audio_embedding", None)
+    output = getattr(model, "ar_predict_layer", None)
+    if embedding is None or output is None:
+        yield from source
+        return
+
+    import torch
+
+    recent = []
+    blocked = None
+
+    def observe(_layer, inputs):
+        nonlocal blocked
+        code = inputs[0]
+        if code.shape != (1, 1):
+            # The reference belongs to the speaker, not the generated speech.
+            recent.clear()
+            blocked = None
+            return
+        recent.append(code)
+        # At 25 Hz inspect a 640 ms window every 320 ms. A long run of one
+        # code (often the mute code) can otherwise continue up to the model
+        # limit. No new per-token synchronization or lookahead is needed.
+        if len(recent) == 16:
+            values = torch.cat(recent, dim=1).tolist()[0]
+            blocked = values[0] if values.count(values[0]) == len(values) else None
+            del recent[:8]
+
+    def constrain(_layer, _inputs, logits):
+        if blocked is not None:
+            logits[:, blocked] = float("-inf")
+
+    # The worker serializes requests per pipeline. Only this inference owns
+    # the two hooks. They also leave on cancellation or an exception.
+    with (
+        closing(source),
+        embedding.register_forward_pre_hook(observe),
+        output.register_forward_hook(constrain),
+    ):
+        yield from source
+
+
+def recover_mandarin(infer, args, options, silence, characters):
+    """Retry an implausible two-clause take only while it is still private."""
+    # Match the acoustic transition only on the two gateway profiles. Keep
+    # explicit sampling options from other v2 clients.
+    profile = (options.get("top_k"), options.get("top_p"), options.get("temperature"))
+    if profile in ((5, 0.90, 0.77), (8, 0.92, 0.98)):
+        options = dict(options, top_k=8, top_p=0.94, temperature=0.95)
+    # Wide empirical bounds in 25 Hz semantic frames. They decide whether
+    # to check another take, never where to cut the original.
+    minimum = 4 * characters + 3
+    maximum = 10 * characters + 35
+    return _check_take(
+        infer, args, options, silence, minimum=minimum, maximum=maximum, limit=maximum, temperature=0.99
+    )
