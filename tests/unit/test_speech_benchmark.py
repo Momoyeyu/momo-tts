@@ -1,6 +1,10 @@
 """Exercise the standalone benchmark without importing an inference runtime."""
 
+import io
 import json
+import struct
+import wave
+from contextlib import nullcontext
 from pathlib import Path
 from runpy import run_path
 
@@ -73,3 +77,32 @@ def test_performance_benchmark_compares_one_line_and_repeats_it_after_switching_
     assert all(case["language"] == "ja" and case["text"] == opening[0]["text"] for case in opening)
     assert examples[-1] == opening[0]
     assert {case["language"] for case in examples[4:-1]} == {"ja", "zh", "en"}
+
+
+def _measure(samples, path):
+    pcm = struct.pack(f"<{len(samples)}h", *samples)
+    response = io.BytesIO(pcm)
+    response.headers = {"X-Sample-Rate": "32000"}
+
+    class Client:
+        def request(self, *_args):
+            return nullcontext(response)
+
+    return speech["measure"](Client(), "/v1/speech", {}, path)
+
+
+@pytest.mark.parametrize("level", [0, -26, 26, -104, 104])
+def test_near_silence_is_not_a_fast_success(level, tmp_path):
+    saved = tmp_path / "failed.wav"
+    with pytest.raises(ValueError, match="noise floor"):
+        _measure([0, level, -level, 0] * 3200, saved)
+    with wave.open(str(saved), "rb") as sample:
+        assert sample.getnframes() == 12800
+        assert sample.readframes(4) == struct.pack("<4h", 0, level, -level, 0)
+
+
+@pytest.mark.parametrize("level", [-32768, -105, 105, 32767])
+def test_benchmark_accepts_quiet_speech_across_reads(level):
+    result = _measure([0] * 8192 + [level] * 330, None)
+    assert result["duration"] == 8522 / 32000
+    assert result["gap_ms"] == 0

@@ -162,13 +162,17 @@ def measure(service, route, body, output):
             if len(pcm) > 32 * 1024 * 1024:
                 raise ValueError("Excess speech data")
     seconds = time.monotonic() - start
-    if not pcm or not any(pcm) or len(pcm) % 2:
+    if not pcm or len(pcm) % 2:
         raise ValueError("Missing, silent or truncated PCM")
     duration = len(pcm) / (2 * sr)
     if output:
         with output.open("xb") as file, wave.open(file, "wb") as wav:
             wav.setparams((1, 2, sr, 0, "NONE", "PCM"))
             wav.writeframes(pcm)
+    # An HTTP success can contain only the decoder's noise floor. Preserve
+    # the failed take for listening, but never count it as a fast response.
+    if all(_LOW.fullmatch(pcm, i, i + 16384) for i in range(0, len(pcm), 16384)):
+        raise ValueError("No samples above the benchmark noise floor")
     return {
         "first": first,
         "total": seconds,
