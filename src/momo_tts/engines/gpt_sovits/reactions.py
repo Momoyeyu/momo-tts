@@ -1,4 +1,4 @@
-"""Bounded recovery for a short, single-packet Japanese reaction in GPT-SoVITS v2."""
+"""Bounded pre-playback recovery for short GPT-SoVITS v2 dialogue."""
 
 import re
 from contextlib import closing
@@ -49,6 +49,29 @@ def _usable(tokens, silence, groups):
     return len(values) - values.count(silence) >= (18 if groups == 2 else 10) and not _stuck(values, silence)
 
 
+def _redraw(infer, args, options, silence, limit, *, groups=2, temperature=0.96, retry_on_cap=False):
+    # On this v2 revision forced stops have limit + 1 codes. Set the
+    # chunk size above the cap so that shorter packets always include EOS.
+    if options.get("early_stop_num", -1) >= 0:
+        limit = min(limit, options["early_stop_num"])
+    if limit < 12:
+        return None
+    retry = dict(
+        options, early_stop_num=limit, chunk_length=limit + 1, top_k=8, top_p=0.95, temperature=temperature
+    )
+    for _ in range(2 if retry_on_cap and limit == 72 else 1):
+        with closing(infer(*args, **retry)) as stream:
+            other, complete = next(stream, (None, False))
+        if not complete or other is None:
+            break
+        if other.shape[1] == limit + 1:
+            continue
+        if 12 <= other.shape[1] <= limit and _usable(other, silence, groups):
+            return other
+        break
+    return None
+
+
 def recover(infer, args, options, silence, groups):
     # A terminal first packet is safe to replace. Once the stream starts,
     # never decode twice, change its history, or withhold a packet.
@@ -66,17 +89,46 @@ def recover(infer, args, options, silence, groups):
         yield first
         return
 
-    # Try the same phones and speaker once with a broader sample. At the
-    # pinned revision early stop fires *after* the limit, returning limit
-    # + 1 codes without EOS. Never deliver that artificial ending.
-    if options.get("early_stop_num", -1) >= 0:
-        limit = min(limit, options["early_stop_num"])
-    # In the retry only, wait for EOS rather than interpreting the first
-    # clause as the whole response. Keep the existing cap if it is smaller.
-    retry = dict(options, early_stop_num=limit, chunk_length=limit + 1, top_k=8, top_p=0.95, temperature=0.96)
-    with closing(infer(*args, **retry)) as stream:
-        other, complete = next(stream, (None, False))
-    if complete and other is not None and 12 <= other.shape[1] <= limit and _usable(other, silence, groups):
+    # After a long two-part take, a second forced stop can leave
+    # only the opening vowel. In that case allow one final bounded draw.
+    other = _redraw(
+        infer,
+        args,
+        options,
+        silence,
+        limit,
+        groups=groups,
+        retry_on_cap=groups == 2 and tokens.shape[1] >= 112,
+    )
+    yield (other, True) if other is not None else first
+
+
+def recover_mixed(infer, args, options, silence):
+    """Only reconsider a six-second opener before any packet reaches the player."""
+    with closing(infer(*args, **options)) as stream:
+        first = next(stream, None)
+        if first is None:
+            return
+        tokens, final = first
+        if tokens is None or tokens.shape[1] < 150:
+            yield first
+            yield from stream
+            return
+
+        # For one short word and at most six Han characters, the comma
+        # sometimes produces a long vowel before the second clause.
+        # Keep at most one tail packet. Never interleave decoder states.
+        tail = None if final else next(stream, None)
+        if not final and (tail is None or not tail[1]):
+            yield first
+            if tail is not None:
+                yield tail
+            yield from stream
+            return
+    other = _redraw(infer, args, options, silence, 93, temperature=0.94)
+    if other is not None:
         yield other, True
     else:
         yield first
+        if tail is not None:
+            yield tail

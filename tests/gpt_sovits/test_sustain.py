@@ -214,7 +214,7 @@ def test_failed_second_decode_releases_both_streams_and_invalidates_features():
 @pytest.mark.parametrize("limit,cap", [(1500, 72), (-1, 72), (34, 34)])
 @pytest.mark.parametrize("forced", [False, True])
 def test_never_deliver_a_forced_stop_on_the_second_pass(limit, cap, forced):
-    old = attempt(85)
+    old = attempt(52)
     alternate = Tokens(list(range(100, 100 + cap + int(forced))))
     pipe, req, calls, closed = session([(old, True)], [(alternate, True)])
     expected = old if forced else alternate
@@ -281,3 +281,115 @@ def test_single_syllable_keeps_the_actors_long_take():
     pipe, req, calls, _ = session([(old, True)])
     assert list(pipe.run(dict(req, text="あ！"))) == [(old, True)]
     assert len(calls) == 1 and old.reads == 0
+
+
+@pytest.mark.parametrize("limit", [72, 1500, -1, 60])
+@pytest.mark.parametrize("valid", [True, False])
+def test_only_long_two_group_take_exhausting_full_cap_gets_one_last_draw(limit, valid):
+    old = Tokens([1] * 112)
+    cap = min(limit, 72) if limit > -1 else 72
+    stopped = Tokens(list(range(cap + 1)))
+    final = Tokens([7, 8, 9] * 11) if valid else stopped
+    pipe, req, calls, closed = session([(old, True)], [(stopped, True)], [(final, True)])
+    made_last_draw = cap == 72
+    expected = final if made_last_draw and valid else old
+    assert list(pipe.run(dict(req, limit=limit))) == [(expected, True)]
+    assert closed == ([0, 1, 2] if made_last_draw else [0, 1])
+    if made_last_draw:
+        assert calls[1] == calls[2]
+
+
+@pytest.mark.parametrize("retry", [[], [(None, True)], [(attempt(20, 25), True)], [(attempt(), False)]])
+def test_unrelated_retry_failures_do_not_trigger_a_third_take(retry):
+    old = Tokens([3, 4] * 60)
+    pipe, req, calls, closed = session([(old, True)], retry)
+    assert list(pipe.run(req)) == [(old, True)]
+    assert closed == [0, 1]
+
+
+def mixed(*packets, limit=1500):
+    from momo_tts.engines.gpt_sovits.reactions import recover_mixed
+
+    calls, closed = [], []
+
+    def infer(*args, **kwargs):
+        assert len(closed) == len(calls)
+        n = len(calls)
+        calls.append((args, kwargs))
+        try:
+            yield from packets[n]
+        finally:
+            closed.append(n)
+
+    original = {"early_stop_num": limit, "temperature": 0.9, "streaming_mode": True}
+    stream = recover_mixed(infer, ("phones", "pitch"), original, 5)
+    return stream, calls, closed
+
+
+@pytest.mark.parametrize("length", [12, 25, 80, 149])
+def test_short_mixed_opening_is_immediate_even_if_the_tail_is_long(length):
+    first, tail = Tokens([3] * length), Tokens([4] * 180)
+    stream, calls, closed = mixed([(first, False), (tail, True)])
+    assert next(stream) == (first, False)
+    assert closed == [] and not first.reads
+    assert list(stream) == [(tail, True)]
+    assert len(calls) == 1 and closed == [0] and not tail.reads
+
+
+def test_cancel_after_first_mixed_packet_closes_the_stream():
+    first = Tokens([2] * 52)
+
+    def original():
+        yield first, False
+        pytest.fail("Read past the first packet")
+
+    stream, _, closed = mixed(original())
+    assert next(stream) == (first, False)
+    stream.close()
+    assert closed == [0]
+
+
+@pytest.mark.parametrize("tail", [[], [(None, True)], [(Tokens([2] * 8), True)]])
+@pytest.mark.parametrize("limit", [-1, 68, 1500])
+def test_extreme_mixed_take_replaced_only_after_finishing_original(tail, limit):
+    first = Tokens([3] * 150)
+    replacement = Tokens([2, 4] * 20)
+    stream, calls, closed = mixed([(first, not tail), *tail], [(replacement, True)], limit=limit)
+    assert list(stream) == [(replacement, True)] and closed == [0, 1]
+    assert calls[0][0] == calls[1][0]
+    cap = 68 if limit == 68 else 93
+    assert calls[1][1]["chunk_length"] == cap + 1
+    assert calls[1][1]["early_stop_num"] == cap
+
+
+@pytest.mark.parametrize(
+    "retry",
+    [
+        [],
+        [(None, True)],
+        [(Tokens(list(range(94))), True)],
+        [(Tokens([7] * 41), True)],
+        [(Tokens([1, 2] * 8), True)],
+        [(Tokens([2, 3] * 22), False)],
+    ],
+)
+def test_mixed_retry_cannot_drop_the_original_second_clause_if_it_fails(retry):
+    packets = [(Tokens([2] * 166), False), (Tokens([4] * 9), True)]
+    stream, _, closed = mixed(packets, retry)
+    assert list(stream) == packets and closed == [0, 1]
+
+
+@pytest.mark.parametrize(
+    "packets",
+    [
+        [],
+        [(None, True)],
+        [(None, False), (Tokens([6] * 177), True)],
+        [(Tokens([3] * 172), False)],
+        [(Tokens([3] * 171), False), (Tokens([2] * 8), False), (None, True)],
+    ],
+)
+def test_mixed_policy_cannot_restart_an_incomplete_or_multi_clause_decoder(packets):
+    stream, calls, closed = mixed(packets)
+    assert list(stream) == packets
+    assert len(calls) == 1 and closed == [0]

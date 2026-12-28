@@ -116,7 +116,7 @@ def fixture():
         "refer_spec": object(),
     }
     pipe = SimpleNamespace(
-        configs=SimpleNamespace(version="v2"),
+        configs=SimpleNamespace(version="v2", mute_tokens={"v2": 5}),
         run=run,
         empty_cache=Mock(),
         prompt_cache=cache,

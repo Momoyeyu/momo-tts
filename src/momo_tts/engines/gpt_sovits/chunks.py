@@ -5,7 +5,7 @@ from contextlib import closing
 from functools import wraps
 from typing import NamedTuple
 
-from .reactions import reaction_kind, recover
+from .reactions import reaction_kind, recover, recover_mixed
 
 
 def _new_tokens(stream):
@@ -121,6 +121,9 @@ def bind_chunks(pipeline, line=lambda: None):
             if conditioned is not args:
                 args = conditioned
                 kwargs["max_len"] = args[0].shape[1]
+                if current.mixed:
+                    silence = pipeline.configs.mute_tokens["v2"]
+                    return _new_tokens(recover_mixed(infer, args, kwargs, silence))
         if current.reaction:
             silence = pipeline.configs.mute_tokens["v2"]
             return _new_tokens(recover(infer, args, kwargs, silence, current.reaction))
