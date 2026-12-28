@@ -26,5 +26,8 @@ fi
 echo "MOMO_PROGRESS installing 15"
 uv sync --project "$upstream" --python 3.11 --frozen --no-install-project
 uv pip install --python "$MOMO_TTS_DATA/venv/bin/python" -r "$MOMO_TTS_SOURCE/requirements.txt"
+echo "MOMO_PROGRESS installing 28"
+CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+    "$MOMO_TTS_DATA/venv/bin/python" -P -m momo_tts.engines.index_tts.text_cache "$upstream"
 "$MOMO_TTS_DATA/venv/bin/python" -m momo_tts.engines.index_tts.checkpoints
 uv pip check --python "$MOMO_TTS_DATA/venv/bin/python"
