@@ -168,3 +168,40 @@ def test_prepare_english_only_at_first_use_in_either_text(monkeypatch, reading):
     for _ in range(2):
         assert list(model.run({**args, **reading})) == [("first", reading.get("prompt_lang", "ja"))]
     prepare.assert_called_once_with()
+
+
+def test_acoustic_sampling_rebinds_when_only_the_vocoder_is_reloaded():
+    model = pipeline()
+    first = Mock()
+    replacement = Mock()
+    model.vits_model = SimpleNamespace(decode_streaming=first)
+    model.run = Mock()
+
+    def reload(_request):
+        model.vits_model = SimpleNamespace(decode_streaming=replacement)
+        raise ValueError("reloaded")
+
+    model.run.side_effect = reload
+    runtime.configure_dialogue(model, Mock(), Mock())
+    model.vits_model.decode_streaming(1, 2, 3, speed=1.04)
+    first.assert_called_once_with(1, 2, 3, speed=1.04, noise_scale=0.28)
+    with pytest.raises(ValueError, match="reloaded"):
+        list(model.run({}))
+    model.vits_model.decode_streaming(1, 2, 3)
+    replacement.assert_called_once_with(1, 2, 3, noise_scale=0.28)
+    model.vits_model.decode_streaming(1, 2, 3, 0.78)
+    replacement.assert_called_with(1, 2, 3, 0.78)
+    model.vits_model.decode_streaming(1, 2, 3, noise_scale=0.0, result_length=4)
+    replacement.assert_called_with(1, 2, 3, noise_scale=0.0, result_length=4)
+
+
+def test_other_versions_keep_decoder_and_waveform_as_supplied():
+    model = pipeline()
+    model.configs.version = "v3"
+    acoustic = Mock()
+    render = Mock()
+    model.vits_model = SimpleNamespace(decode_streaming=acoustic)
+    model.audio_postprocess = render
+    runtime.configure_dialogue(model, Mock(), Mock())
+    assert model.vits_model.decode_streaming is acoustic
+    assert model.audio_postprocess is render

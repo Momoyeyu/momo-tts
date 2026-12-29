@@ -24,7 +24,14 @@ def test_model_configuration_is_explicit_v2_cuda_and_writable_copy(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "changed", ["AR/models/t2s_model.py", "TTS_infer_pack/TTS.py", "TTS_infer_pack/TextPreprocessor.py"]
+    "changed",
+    [
+        "AR/models/t2s_model.py",
+        "TTS_infer_pack/TTS.py",
+        "TTS_infer_pack/TextPreprocessor.py",
+        "module/models.py",
+        "module/modules.py",
+    ],
 )
 def test_streaming_adapter_requires_matching_generator_and_consumer(tmp_path, monkeypatch, changed):
     import hashlib

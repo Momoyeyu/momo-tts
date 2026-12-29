@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sys
+from functools import wraps
 from pathlib import Path
 
 from .chunks import bind_chunks, dialogue_line
@@ -15,8 +16,10 @@ from .chunks import bind_chunks, dialogue_line
 UPSTREAM_REVISION = "1d9fe63d2875238bc240bd5e7b8dacaee73f8396"
 UPSTREAM_API_SHA256 = "7c1300f5cba7173f59825045c80bb8fb3d22b7cde94b26529128a03241bf7339"
 
-# The stream cursor and short-utterance layout depend on these unmodified files.
+# The cursor, phoneme layout and acoustic call signatures depend on these files.
 _STREAM_SOURCES = {
+    "module/modules.py": "1d501146e0e736d7a4aad552f5311cb37d1f1cf3ed6f95138225aa4a08e75933",
+    "module/models.py": "81bb2ab116112716fbfa74471d9cc46731e6b20094b5f86002a6e356659141c5",
     "TTS_infer_pack/TextPreprocessor.py": "3628df1ea494ad8d78fe5d4c1266175cb6bb1650c971dbd953fcd3ba87d80548",
     "AR/models/t2s_model.py": "e0f0e9fb97e2c0d8f4f80ec4d4c5427607242923770bfa81e776e18121f7b7a9",
     "TTS_infer_pack/TTS.py": "9566a09517b1ad0858b0cd008013380e770cfd779a035e52c3dcf6cdd8c26bb0",
@@ -58,10 +61,68 @@ def prepare_config(models: Path, cache: Path) -> Path:
     return path
 
 
+def _condition_voice(encoder):
+    """Give voiced frames more say in the v2 style vector when a clip contains long pauses."""
+    from torch.nn import functional as F
+
+    original = encoder.forward
+
+    @wraps(original)
+    def extract(spectrum, mask=None):
+        baseline = original(spectrum, mask)
+        if mask is None or spectrum.ndim != 3 or spectrum.shape[:2] != (1, 704):
+            return baseline
+        energy = spectrum.float().square().mean(dim=1, keepdim=True)
+        # Expand voiced regions by three reference frames to retain consonants.
+        active = energy > energy.amax() * (0.16**2)
+        window = F.max_pool1d(active.float(), kernel_size=7, stride=1, padding=3)
+        focused = mask * window.to(mask.dtype)
+        if focused.sum() < 12 or focused.sum() > 0.8 * mask.sum():
+            return baseline
+        return baseline.lerp(original(spectrum, focused), 0.65)
+
+    encoder.forward = extract
+
+
+def _tune_decoder(vocoder):
+    """Reduce v2 acoustic variation without changing the semantic model's sampling."""
+    if vocoder is None:
+        return
+    if getattr(vocoder, "ref_enc", None) is not None:
+        _condition_voice(vocoder.ref_enc)
+    decode = vocoder.decode_streaming
+
+    @wraps(decode)
+    def stream(*args, **kwargs):
+        # The first three arguments are codes, phones and reference spectra.
+        # Retain explicit upstream overrides, including a positional scale.
+        if len(args) <= 3:
+            kwargs.setdefault("noise_scale", 0.28)
+        return decode(*args, **kwargs)
+
+    vocoder.decode_streaming = stream
+
+
+def _finish_output(pipeline):
+    """The v2 worker hands out one decoded mono block before transport chunking."""
+    postprocess = getattr(pipeline, "audio_postprocess", None)
+    if postprocess is None:
+        return
+    from ...audio.voicing import smooth
+
+    @wraps(postprocess)
+    def render(*args, **kwargs):
+        rate, samples = postprocess(*args, **kwargs)
+        return rate, smooth(samples, rate)
+
+    pipeline.audio_postprocess = render
+
+
 def configure_dialogue(pipeline, release_cuda, accelerate):
     """Keep v2 speaker features across successful requests under the upstream lock."""
     if pipeline.configs.version != "v2":
         return
+    _finish_output(pipeline)
     full_cleanup = pipeline.empty_cache
     original = pipeline.run
     count = 0
@@ -73,6 +134,7 @@ def configure_dialogue(pipeline, release_cuda, accelerate):
         accelerate(pipeline)
 
     prepare_decoder()
+    _tune_decoder(getattr(pipeline, "vits_model", None))
 
     def cleanup():
         nonlocal count
@@ -93,6 +155,7 @@ def configure_dialogue(pipeline, release_cuda, accelerate):
         nonlocal current_line, checked_english
         cache = pipeline.prompt_cache
         decoder_id = id(pipeline.t2s_model)
+        acoustic_id = id(getattr(pipeline, "vits_model", None))
         # The pinned non-semantic streaming path checks only the text. Identical
         # kanji can have different readings when the prompt language changes.
         if cache.get("prompt_lang") != inputs.get("prompt_lang"):
@@ -123,6 +186,9 @@ def configure_dialogue(pipeline, release_cuda, accelerate):
                 # utterance. The replacement needs its own stream adapter.
                 if pipeline.t2s_model is not None and id(pipeline.t2s_model) != decoder_id:
                     prepare_decoder()
+                replacement = getattr(pipeline, "vits_model", None)
+                if id(replacement) != acoustic_id:
+                    _tune_decoder(replacement)
 
     pipeline.run = run
     pipeline.empty_cache = cleanup

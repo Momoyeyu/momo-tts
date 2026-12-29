@@ -1,4 +1,4 @@
-"""Model-local precision policy for the pinned IndexTTS 2.5 acoustic decoder."""
+"""Noise and precision policy for the pinned IndexTTS 2.5 acoustic decoder."""
 
 import torch
 
@@ -13,13 +13,20 @@ class AcousticDecoder(torch.nn.Module):
     process-wide changes to the upstream class or its checkpoint.
     """
 
-    def __init__(self, decoder):
+    def __init__(self, decoder, *, bf16):
         super().__init__()
         self.decoder = decoder
-        if supports(decoder):
+        self.bf16 = bf16
+        self.pinned = supports(decoder)
+        if self.pinned and bf16:
             decoder.estimator = FlowStep(decoder.estimator)
 
     def inference(self, *args, **kwargs):
+        # This is the initial acoustic noise, not the text decoder temperature.
+        if self.pinned and len(args) <= 6:
+            kwargs.setdefault("temperature", 0.5)
+        if not self.bf16:
+            return self.decoder.inference(*args, **kwargs)
         with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
             step = getattr(self.decoder, "estimator", None)
             if isinstance(step, FlowStep):
@@ -41,10 +48,11 @@ def prepare(model):
         getattr(vocoder, "conv_post", None), torch.nn.Conv1d
     ):
         vocoder.conv_post.register_forward_hook(_headroom)
-    if torch.cuda.is_bf16_supported():
+    bf16 = torch.cuda.is_bf16_supported()
+    if bf16:
         from .semantic import accelerate
 
         accelerate(model)
-        stages = model.s2mel.models
-        stages["cfm"] = AcousticDecoder(stages["cfm"]).eval()
+    stages = model.s2mel.models
+    stages["cfm"] = AcousticDecoder(stages["cfm"], bf16=bf16).eval()
     return torch.inference_mode()(model.infer)

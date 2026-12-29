@@ -73,10 +73,38 @@ def render(engine, speech: Speech, suffix: str, reference: bytes, files: Referen
             audio = output.read(MAX_WAV + 1)
         if len(audio) > MAX_WAV:
             raise ValueError("Output too large")
-        with wave.open(io.BytesIO(audio)) as wav:
-            if (wav.getnchannels(), wav.getsampwidth()) != (1, 2) or not wav.getnframes():
-                raise ValueError("Invalid synthesized audio")
+        return _finish_wave(audio)
+
+
+def _finish_wave(audio: bytes) -> bytes:
+    """Process a native decoder phrase once, before the gateway splits it into packets."""
+    with wave.open(io.BytesIO(audio)) as wav:
+        frames = wav.getnframes()
+        if (wav.getnchannels(), wav.getsampwidth()) != (1, 2) or not frames:
+            raise ValueError("Invalid synthesized audio")
+        if wav.getframerate() != 22050:
+            return audio
+        data = wav.readframes(frames)
+        if len(data) != frames * 2:
+            raise ValueError("Incomplete synthesized audio")
+        params = wav.getparams()
+
+    # Only workers have the inference dependencies. Importing a client or
+    # starting the console must not import NumPy or initialize a device.
+    import numpy as np
+
+    from ...audio.voicing import smooth
+
+    samples = np.frombuffer(data, dtype="<i2")
+    result = smooth(samples, params.framerate)
+    if result is samples:
         return audio
+
+    output = io.BytesIO()
+    with wave.open(output, "wb") as dst:
+        dst.setparams(params)
+        dst.writeframes(result.tobytes())
+    return output.getvalue()
 
 
 def create_app(load=load_engine, key=None):
