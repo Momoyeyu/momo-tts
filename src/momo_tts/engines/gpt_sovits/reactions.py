@@ -1,6 +1,7 @@
 """Guard short GPT-SoVITS v2 dialogue against stalled codes and premature endings."""
 
 import re
+from collections import Counter
 from contextlib import closing
 from itertools import groupby
 
@@ -72,7 +73,13 @@ def _redraw(infer, args, options, silence, limit, *, groups=2, temperature=0.96,
     return None
 
 
-def recover(infer, args, options, silence, groups):
+def recover(infer, args, options, silence, groups, *, characters=0, short_stop=False):
+    # A Japanese sokuon followed by a comma can produce two packets:
+    # a very short gasp and an empty flush. Only for these brief cues,
+    # give the model time for the following word before opening the stream.
+    if groups == 2 and short_stop:
+        options = dict(options, chunk_length=max(options.get("chunk_length", 0), 31))
+
     # A terminal first packet is safe to replace. Once the stream starts,
     # never decode twice, change its history, or withhold a packet.
     with closing(infer(*args, **options)) as stream:
@@ -83,6 +90,25 @@ def recover(infer, args, options, silence, groups):
         if not final:
             yield first
             yield from stream
+            return
+    if groups == 2 and characters >= 5 and tokens is not None:
+        minimum = 4 * characters
+        duration = tokens.shape[1]
+        # An elongated vowel can hide missing words after a short stop.
+        # Preserve actual length marks and repeated words via reaction_kind.
+        sustained = (
+            short_stop and duration >= 34 and _concentrated(tokens[:, -24:].tolist()[0], silence, 17, 10)
+        )
+        if duration < max(minimum, 30 if short_stop else 0) or sustained:
+            # For a cut-off response require at least 160 ms more speech.
+            # A sustained vowel can already be too long.
+            threshold = max(minimum + 3, 34 if sustained else duration + 4)
+            for _ in range(2):
+                other = _redraw(infer, args, options, silence, 72, temperature=1.08)
+                if other is not None and other.shape[1] >= threshold and not _humming(other, silence):
+                    yield other, True
+                    return
+            yield first
             return
     limit = _retry_limit(tokens, silence, groups)
     if not limit:
@@ -103,40 +129,106 @@ def recover(infer, args, options, silence, groups):
     yield (other, True) if other is not None else first
 
 
-def _check_take(infer, args, options, silence, *, minimum, maximum, limit, temperature):
+def _concentrated(span, silence, threshold, distinct):
+    histogram = Counter(span)
+    histogram.pop(silence, None)
+    if not 3 <= len(histogram) <= distinct:
+        return False
+    return sum(n for _, n in histogram.most_common(3)) >= threshold
+
+
+def _humming(codes, silence):
+    """A few alternating codes can sustain a hum without an identical-code run."""
+    if codes is None or codes.shape[1] < 24:
+        return False
+    # Read only the opening 3 seconds. Ignore silent codes and isolated
+    # vowels. The identical-code safeguard already handles constant runs.
+    values = codes[:, :72].tolist()[0]
+
+    if len(values) < 32:
+        return _concentrated(values[:24], silence, 17, 8)
+    return any(_concentrated(values[i : i + 32], silence, 22, 10) for i in range(0, len(values) - 31, 8))
+
+
+def _check_take(infer, args, options, silence, *, minimum, maximum, limit, temperature, mixed=False):
     """Inspect only takes that can still be replaced without a rewind."""
     with closing(infer(*args, **options)) as stream:
         first = next(stream, None)
         if first is None:
             return
         codes, final = first
-        # Hand the first ordinary packet straight through, even if short.
-        if codes is None or (codes.shape[1] <= maximum and (not final or codes.shape[1] >= minimum)):
+        # Short language switches and ordinary streaming packets go
+        # straight through. Check a short opening only when a pause split
+        # it off early. It may consist entirely of a synthesized hum.
+        if codes is None:
             yield first
             yield from stream
             return
-        # A long opener may already contain the whole sentence, with just
-        # an EOS/overlap flush left. Read at most one packet before deciding.
-        tail = None if final else next(stream, None)
-        if not final and (tail is None or not tail[1]):
+        duration = codes.shape[1]
+        inspect = (final and duration >= 48) or (not final and not mixed and duration >= 24)
+        stalled = inspect and _humming(codes, silence)
+        too_long = duration > maximum or (mixed and final and duration >= 115)
+        if not (stalled or too_long or (final and duration < minimum)):
             yield first
-            if tail is not None:
-                yield tail
+            yield from stream
+            return
+        # The decoder has one KV cache. Finish the original before another
+        # draw, or return it intact. Never seek back after yielding audio.
+        packets = [first]
+        # Ordinary oversized openers only look for a final flush. An
+        # alternating hum can span several packets. Keep at most five
+        # continuations and stop looking ahead past 220 semantic frames.
+        for _ in range(5 if stalled else 1):
+            if packets[-1][1] or (stalled and duration > 220):
+                break
+            tail = next(stream, None)
+            if tail is None:
+                break
+            packets.append(tail)
+            if tail[0] is not None:
+                duration += tail[0].shape[1]
+        if not packets[-1][1]:
+            yield from packets
             yield from stream
             return
 
-    other = _redraw(infer, args, options, silence, limit, temperature=temperature)
-    if other is not None and other.shape[1] >= minimum:
+    if stalled or (mixed and 115 <= codes.shape[1] <= maximum):
+        temperature = 0.99
+        minimum = max(minimum, 24)
+    # Permit one last draw only for a hum whose *first* packet by
+    # itself already exceeds the entire sentence budget.
+    attempts = 2 if stalled and codes.shape[1] > maximum else 1
+    for _ in range(attempts):
+        other = _redraw(infer, args, options, silence, limit, temperature=temperature)
+        if other is not None and other.shape[1] >= minimum and not _humming(other, silence):
+            yield other, True
+            return
+    yield from packets
+
+
+def recover_japanese(infer, args, options, silence):
+    """A short Japanese lead followed by a complete phrase, with no explicit hold."""
+    with closing(infer(*args, **options)) as stream:
+        first = next(stream, None)
+        if first is None:
+            return
+        codes, final = first
+        if not final or codes is None or codes.shape[1] < 80 or not _humming(codes, silence):
+            yield first
+            yield from stream
+            return
+    other = _redraw(infer, args, options, silence, 93, temperature=0.99)
+    if other is not None and other.shape[1] >= 26 and not _humming(other, silence):
         yield other, True
     else:
         yield first
-        if tail is not None:
-            yield tail
 
 
 def recover_mixed(infer, args, options, silence):
     """A short initial English word and up to six Han characters."""
-    return _check_take(infer, args, options, silence, minimum=0, maximum=149, limit=93, temperature=0.94)
+    return _check_take(
+        infer, args, options, silence, minimum=0, maximum=149, limit=93, temperature=0.94, mixed=True
+    )
 
 
 def avoid_stall(model, source):

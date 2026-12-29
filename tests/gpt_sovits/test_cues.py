@@ -354,3 +354,168 @@ def test_unrelated_dialogue_uses_the_pinned_decoder(lang, text):
 def test_stall_protection_is_independent_of_the_japanese_reaction_retry(text):
     line = dialogue_line(dict(REQUEST, text=text, text_lang="ja"))
     assert line is not None and line.reaction == 0 and not line.mandarin
+
+
+class Spectrum:
+    """Expose the same last-axis energy operations as a single cached reference."""
+
+    def __init__(self, levels):
+        self.shape = (1, 1025, len(levels))
+        self.levels = levels
+
+    def float(self):
+        return self
+
+    def square(self):
+        return self
+
+    def mean(self, dim):
+        assert dim == 1
+        return self
+
+    def sqrt(self):
+        return self
+
+    def flatten(self):
+        return self
+
+    def max(self):
+        return max(self.levels)
+
+    def __ge__(self, floor):
+        return Positions([i for i, v in enumerate(self.levels) if v >= floor])
+
+
+class Positions(list):
+    def nonzero(self):
+        return self
+
+    def flatten(self):
+        return self
+
+    def numel(self):
+        return len(self)
+
+
+@pytest.mark.parametrize("frames,codes", [(0, 0), (1, 0), (4, 0), (6, 3), (10, 5), (28, 14), (72, 36)])
+def test_avoid_silent_semantic_prefix_without_modifying_the_reference(frames, codes):
+    pipe, seen = fixture()
+    levels = [0.3] * (210 - frames) + [0.00007] * frames
+    saved = levels.copy()
+    spectrum = Spectrum(levels)
+    pipe.prompt_cache["refer_spec"] = [(spectrum, None)]
+    args = arguments(13, 4)
+    request = dict(REQUEST, text="想我了吗？", args=args)
+    assert list(pipe.run(request)) == [(None, True)]
+    (phones, _, context, bert), _ = seen.pop()
+    assert context.shape == (1, 12) and context.begin == 103 - codes
+    assert phones.begin == bert.begin == 13 and levels == saved
+    assert pipe.prompt_cache["refer_spec"][0][0] is spectrum
+    assert pipe.prompt_cache["prompt_text"] == REQUEST["prompt_text"]
+    assert args[2].begin == 0
+
+
+@pytest.mark.parametrize(
+    "levels",
+    [
+        [0.2] * 100 + [0] * 100 + [0.05] * 10,
+        [0.1] * 6 + [0] * 204,
+        [0] * 210,
+        [0.7] * 40 + [0] * 210,
+    ],
+)
+def test_uncertain_or_mismatched_spectrum_and_internal_silence_are_ignored(levels):
+    pipe, seen = fixture()
+    pipe.prompt_cache["refer_spec"] = [(Spectrum(levels), None)]
+    list(pipe.run(dict(REQUEST, text="等一等。", args=arguments(13, 3))))
+    assert seen.pop()[0][2].begin == 103
+
+
+def test_silence_offset_never_leaks_across_references_or_into_two_clauses():
+    pipe, seen = fixture()
+    long_tail = Spectrum([0.45] * 180 + [0.0001] * 30)
+    short_tail = Spectrum([0.35] * 210)
+    for spectrum, expected in [(long_tail, 88), (short_tail, 103), (long_tail, 88)]:
+        pipe.prompt_cache["refer_spec"] = [(spectrum, None)]
+        list(pipe.run(dict(REQUEST, text="先别点。", args=arguments(13, 3))))
+        assert seen.pop()[0][2].begin == expected
+    width = 13 + 1 + 2 * 6 + 2
+    args = Row(1, width), Lengths(width), Row(1, 120), Row(1, 1024, width)
+    list(pipe.run(dict(REQUEST, text="等等，别急着开。", args=args)))
+    emitted = seen.pop()[0]
+    assert emitted[2].begin == 103
+    assert emitted[0].begin == 14
+
+
+@pytest.mark.parametrize("rate", [0.909, 0.911, 0.94, 0.96, 1.0, 1.086])
+@pytest.mark.parametrize(
+    "text,count,lead,pauses",
+    [
+        ("等一下，先别点。", 6, 3, 1),
+        ("不要点,先取消", 6, 3, 1),
+        ("哎？别走呀，我开玩笑的。", 9, 1, 2),
+        ("等等……那个，先留着。", 7, 2, 2),
+        ("嗯…听到了，我也是。", 7, 1, 2),
+        ("你听！别急，我还在呢。", 8, 2, 2),
+        ("让我想想……对，在这儿。", 8, 4, 2),
+    ],
+)
+def test_slow_delivery_and_a_pause_before_the_comma_keep_the_whole_target(text, count, lead, pauses, rate):
+    pipe, calls = fixture()
+    # Upstream adds a period before short openings and one at the end
+    # when missing. Two adjacent ellipses collapse into one pause.
+    padded = int(lead < 4)
+    size = 13 + padded + 2 * count + pauses + 1
+    args = (Row(1, size), Lengths(size), Row(1, 120), Row(1, 1024, size))
+    request = dict(REQUEST, text=text, args=args, speed_factor=rate)
+    first = 13 + (padded if pauses == 1 else 0)
+    original = pipe.prompt_cache.copy()
+    assert list(pipe.run(request)) == [(None, True)]
+    (phones, lengths, prompt, bert), options = calls.pop()
+    assert phones.begin == bert.begin == first
+    assert phones.shape[1] == bert.shape[-1] == lengths.count == options["max_len"] == size - first
+    assert prompt.begin == 103 and prompt.shape == (1, 12)
+    assert pipe.last_input == request
+    assert pipe.prompt_cache == original
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"speed_factor": 0.90},
+        {"prompt_lang": "zh"},
+        {"text_split_method": "cut5"},
+        {"fixed_length_chunk": True},
+        {"text": "等等……先不要点，请再确认一下。"},
+        {"text": "嗯？看，哦。"},
+        {"text": "等等？！要看，一会儿。"},
+        {"text": "刚才…先关掉，按 F12。"},
+        {"text": "嗯，别走，我开玩笑的。"},
+        {"text": "别点，等一下……好吗？"},
+        {"text": "先看\n看，别着急。"},
+    ],
+)
+def test_punctuation_policy_does_not_guess_other_layouts(change):
+    request = dict(REQUEST, text="哎？别走呀，我开玩笑的。")
+    assert dialogue_line({**request, **change}) is None
+
+
+def test_mismatched_hesitant_line_keeps_raw_inputs_but_still_breaks_stalls(monkeypatch):
+    from momo_tts.engines.gpt_sovits import chunks
+
+    calls = []
+
+    def guarded(model, source):
+        calls.append(model)
+        yield from source
+
+    monkeypatch.setattr(chunks, "avoid_stall", guarded)
+    pipe, recorded = fixture()
+    args = arguments(13, 4)
+    request = dict(REQUEST, text="诶？看那里，有小鸟。", args=args)
+    assert list(pipe.run(request)) == [(None, True)]
+    assert calls == [pipe.t2s_model.model]
+    assert recorded.pop()[0] == args
+    list(pipe.run(dict(request, text="嗯，别走，我开玩笑的。")))
+    assert len(calls) == 1

@@ -17,6 +17,12 @@ class Tokens:
     def storage_offset(self):
         return 120
 
+    def __getitem__(self, pos):
+        row, width = pos
+        assert row == slice(None) and width in (slice(None, 72), slice(-24, None))
+        self.reads += 1
+        return Tokens(self.values[width])
+
     def tolist(self):
         self.reads += 1
         return [self.values]
@@ -482,3 +488,206 @@ def test_first_take_only_tunes_the_two_standard_profiles(profile):
     assert list(result) == valid and closed == [0]
     observed = tuple(calls[0][1][k] for k in ("top_k", "top_p", "temperature"))
     assert observed == ((8, 0.94, 0.95) if profile[:2] in [(5, 0.9), (8, 0.92)] else profile)
+
+
+def hum(count):
+    # Synthetic categorical pattern, with no real voice codes or recording.
+    return Tokens(([7, 9, 10, 7, 12] * (1 + count // 5))[:count])
+
+
+@pytest.mark.parametrize("n", [23, 24, 72, 128])
+def test_alternating_hum_check_is_short_and_does_not_consume_silence(n):
+    from momo_tts.engines.gpt_sovits.reactions import _humming
+
+    assert _humming(hum(n), 5) == (n >= 24)
+    for seq in [[5] * 84, [5, 1, 5, 2] * 40, list(range(72)) + [3, 4, 5, 6] * 25, list(range(120))]:
+        assert not _humming(Tokens(seq), 5)
+
+
+@pytest.mark.parametrize("lang", ["zh", "ja"])
+@pytest.mark.parametrize("replacement", ["ok", "whisper", "another_hum", "cutoff"])
+def test_early_replacement_has_to_be_complete_and_voiced(lang, replacement):
+    first = hum(90)
+    other = {
+        "ok": Tokens(list(range(40, 86))),
+        "whisper": Tokens([5] * 32),
+        "another_hum": hum(54),
+        "cutoff": Tokens(list(range(94))),
+    }[replacement]
+    packets = [(first, True)], [(other, True)]
+    if lang == "zh":
+        stream, calls, closed = mixed(*packets)
+    else:
+        pipe, params, calls, closed = session(*packets)
+        stream = pipe.run(dict(params, text="ねえ、まだ起きてる？"))
+    assert list(stream) == [(other if replacement == "ok" else first, True)]
+    assert len(calls) == 2 and closed == [0, 1]
+    assert calls[1][0] == calls[0][0]
+    assert calls[1][1]["early_stop_num"] == 93
+
+
+@pytest.mark.parametrize("length", [114, 115, 149])
+def test_long_mixed_complete_take_keeps_the_words_and_does_not_restart_after_audio(length):
+    original = Tokens(list(range(300, 300 + length)))
+    retry = Tokens(list(range(40, 114)))
+    stream, calls, closed = mixed([(original, True)], [(retry, True)])
+    assert list(stream) == [(retry if length >= 115 else original, True)]
+    assert len(calls) == len(closed) == (2 if length >= 115 else 1)
+
+
+def test_mandarin_hum_can_be_redrawn_only_before_delivery_and_after_natural_end():
+    first = hum(54)
+    tail = Tokens(list(range(200, 290)))
+    answer = Tokens(list(range(104, 157)))
+    old = [(first, False), (tail, False), (None, True)]
+    for replacement, expected in [(answer, [(answer, True)]), (hum(50), old)]:
+        stream, calls, closed = two_clauses(old, [(replacement, True)])
+        assert list(stream) == expected
+        assert closed == [0, 1]
+        assert calls[1][0] == calls[0][0]
+    # No unbounded read-ahead when the continuation isn't complete.
+    growing = [*old[:2], (tail, False), (None, True)]
+    stream, calls, closed = two_clauses(growing)
+    assert list(stream) == growing
+    assert closed == [0] and len(calls) == 1
+
+
+def test_unrelated_japanese_and_intentional_holds_do_not_enter_hum_recovery():
+    for text in [
+        "あー、まだ起きてる？",
+        "ねえ……まだ起きてる？",
+        "んー。",
+        "そう、そう、そう。",
+        "今日はどうだった？",
+    ]:
+        first = hum(90)
+        pipe, req, calls, closed = session([(first, True)])
+        assert list(pipe.run(dict(req, text=text))) == [(first, True)]
+        assert closed == [0] and len(calls) == 1 and not first.reads
+
+
+def test_a_real_nonterminal_japanese_packet_never_waits_for_the_next_one():
+    first = hum(88)
+    pipe, req, calls, closed = session([(first, False), (None, True)])
+    stream = pipe.run(dict(req, text="ねえ、まだ起きてる？"))
+    assert next(stream) == (first, False)
+    assert not first.reads and not closed and len(calls) == 1
+    stream.close()
+    assert closed == [0]
+
+
+@pytest.mark.parametrize("n,redraw", [(95, False), (96, True), (123, True)])
+def test_allow_one_last_try_only_for_a_hum_beyond_the_sentence_budget(n, redraw):
+    old = hum(n)
+    failed = Tokens([5] * 51)
+    clear = Tokens(list(range(101, 168)))
+    stream, _, closed = two_clauses([(old, True)], [(failed, True)], [(clear, True)])
+    assert list(stream) == [(clear if redraw else old, True)]
+    assert closed == ([0, 1, 2] if redraw else [0, 1])
+
+
+def test_failed_replacement_never_discards_the_fallback_or_keeps_retrying():
+    old = hum(120)
+    failed = [(Tokens([5] * 61), True)]
+    stream, calls, closed = two_clauses([(old, True)], failed, failed)
+    assert list(stream) == [(old, True)]
+    assert len(calls) == 3 and closed == [0, 1, 2]
+
+
+@pytest.mark.parametrize("packets,redraw", [(3, True), (5, True), (6, False)])
+def test_hum_recovery_bounds_lookahead_even_for_tiny_packets(packets, redraw):
+    first = hum(44)
+    brief = (Tokens([8, 9]), False)
+    original = [(first, False), *([brief] * (packets - 1)), (None, True)]
+    clear = Tokens(list(range(120, 182)))
+    stream, calls, closed = two_clauses(original, [(clear, True)])
+    assert list(stream) == ([(clear, True)] if redraw else original)
+    assert closed == ([0, 1] if redraw else [0])
+
+
+def test_humming_evidence_does_not_assume_all_short_vowel_attacks_are_stuck():
+    from momo_tts.engines.gpt_sovits.reactions import _humming
+
+    brief = [3, 4, 1] * 6 + [2, 6, 7, 8, 9, 5]
+    assert _humming(Tokens(brief), 5)
+    assert not _humming(Tokens(brief + list(range(12, 52))), 5)
+
+
+@pytest.mark.parametrize(
+    "text", ["うん、聞いてるよ。", "はい、どうぞ。", "うん、そっか。", "ね、見てくれた？"]
+)
+def test_japanese_short_second_word_is_not_lost_when_the_decoder_finishes_too_soon(text):
+    old, complete = Tokens(list(range(13))), Tokens(list(range(104, 148)))
+    pipe, req, calls, closed = session([(old, True)], [(complete, True)])
+    request = dict(req, text=text)
+    memory = pipe.prompt_cache.copy()
+    assert list(pipe.run(request)) == [(complete, True)]
+    assert closed == [0, 1]
+    assert calls[1][0] == calls[0][0] == req["args"]
+    assert calls[1][1]["early_stop_num"] == 72
+    assert calls[1][1]["chunk_length"] == 73
+    assert pipe.prompt_cache == memory and request["text"] == text
+
+
+@pytest.mark.parametrize("length", [23, 24, 27, 28, 29, 40])
+def test_japanese_cue_does_not_replace_a_normal_or_incomplete_packet(length):
+    original = Tokens(list(range(140, 140 + length)))
+    replacement = Tokens(list(range(200, 241)))
+    pipe, req, calls, ended = session([(original, True)], [(replacement, True)])
+    assert list(pipe.run(dict(req, text="うん、聞いてるよ。"))) == [
+        (replacement if length < 28 else original, True)
+    ]
+    assert len(ended) == len(calls) == (2 if length < 28 else 1)
+    pipe, req, calls, ended = session([(original, False), (None, True)])
+    first = pipe.run(dict(req, text="うん、聞いてるよ。"))
+    assert next(first) == (original, False)
+    assert not ended and len(calls) == 1
+    first.close()
+    assert ended == [0]
+
+
+@pytest.mark.parametrize(
+    "text,expected", [("うっ、ずるい！", 31), ("うん、そっか。", None), ("えっ？", None)]
+)
+def test_only_a_stop_followed_by_a_comma_needs_extra_opening_context(text, expected):
+    full = Tokens(list(range(30, 70)))
+    pipe, req, calls, _ = session([(full, True)])
+    assert list(pipe.run(dict(req, text=text))) == [(full, True)]
+    assert calls[0][1].get("chunk_length") == expected
+
+
+def test_japanese_sustained_gasp_does_not_become_a_shorter_gasp():
+    old = Tokens(list(range(30, 60)) + [3, 4, 2] * 8)
+    short = Tokens(list(range(130, 162)))
+    complete = Tokens(list(range(180, 230)))
+    pipe, req, calls, closed = session([(old, True)], [(short, True)], [(complete, True)])
+    assert list(pipe.run(dict(req, text="うっ、ずるい！"))) == [(complete, True)]
+    assert len(calls) == 3 and closed == [0, 1, 2]
+
+
+@pytest.mark.parametrize("limit", [12, 35, 72, 1500])
+def test_japanese_retry_limit_and_original_fallback(limit):
+    first = Tokens(list(range(11)))
+    cutoff = Tokens(list(range(min(limit, 72) + 1)))
+    pipe, req, calls, closed = session([(first, True)], [(cutoff, True)], [(cutoff, True)])
+    assert list(pipe.run(dict(req, text="ね、見てくれた？", limit=limit))) == [(first, True)]
+    assert len(calls) == 3 and closed == [0, 1, 2]
+    assert all(c[1]["early_stop_num"] == min(limit, 72) for c in calls[1:])
+
+
+@pytest.mark.parametrize("retry_duration", [24, 25, 28])
+def test_a_second_gasp_does_not_replace_a_cut_off_japanese_response(retry_duration):
+    old = Tokens(list(range(100, 125)))
+    too_short = Tokens(list(range(200, 200 + retry_duration)))
+    complete = Tokens(list(range(300, 329)))
+    pipe, req, calls, closed = session([(old, True)], [(too_short, True)], [(complete, True)])
+    assert list(pipe.run(dict(req, text="えっ、待って。"))) == [(complete, True)]
+    assert len(calls) == 3 and closed == [0, 1, 2]
+
+
+def test_an_equally_short_japanese_retry_never_displaces_the_original_take():
+    old = Tokens(list(range(100, 125)))
+    held = Tokens(list(range(200, 225)))
+    pipe, req, calls, closed = session([(old, True)], [(held, True)], [(held, True)])
+    assert list(pipe.run(dict(req, text="えっ、待って。"))) == [(old, True)]
+    assert len(calls) == 3 and closed == [0, 1, 2]

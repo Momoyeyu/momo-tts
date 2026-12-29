@@ -5,7 +5,7 @@ from contextlib import closing
 from functools import wraps
 from typing import NamedTuple
 
-from .reactions import avoid_stall, reaction_kind, recover, recover_mandarin, recover_mixed
+from .reactions import avoid_stall, reaction_kind, recover, recover_japanese, recover_mandarin, recover_mixed
 
 
 def _new_tokens(stream):
@@ -32,7 +32,7 @@ def _new_tokens(stream):
 
 
 # v2 appends 9,600 silent samples at 16 kHz before encoding at 25 Hz.
-# Start 2 tokens before that boundary and omit the final 5 padded tokens.
+# Keep 12 codes around the transition, with a short margin after speech.
 # Keep the full reference spectrum for SoVITS. Only the autoregressive model
 # needs a short transition, so the reference words do not dominate a brief cue.
 _CONTEXT_START = 17
@@ -42,9 +42,11 @@ _SHORT_HAN = re.compile(r"([一-鿿]{2,6})[。？！.!?]?")
 _MIXED = re.compile(r"[A-Za-z]{2,5}， *([一-鿿](?: *[一-鿿]){1,5})[。？！.!?]?")
 
 # This safeguard is for short dialogue with a Japanese reference. Longer
-# readings, deliberate pauses and non-conversational text keep upstream timing.
+# readings and non-conversational text keep upstream timing.
 _JA_LINE = re.compile(r"[ぁ-ゖァ-ヺー一-鿿]+(?:[、。][ぁ-ゖァ-ヺー一-鿿]+){0,2}[。！？.!?]?")
-_ZH_LINE = re.compile(r"([一-鿿]+)[，,]([一-鿿]+)[。！？.!?]?")
+# A brief exclamation or hesitation may precede the two clauses.
+# Keep both halves of the comma and the original punctuation.
+_ZH_LINE = re.compile(r"([一-鿿]+)(?:(?:[。！？!?]|…{1,2})([一-鿿]+))?[，,]([一-鿿]+)[。！？.!?]?")
 
 
 class Line(NamedTuple):
@@ -53,7 +55,11 @@ class Line(NamedTuple):
     mandarin: int = 0
     reaction: int = 0
     mixed: bool = False
-    before_comma: int = 0
+    lead: int = 0
+    interlude: bool = False
+    japanese_phrase: bool = False
+    japanese_length: int = 0
+    short_stop: bool = False
 
 
 def dialogue_line(inputs) -> Line | None:
@@ -67,34 +73,64 @@ def dialogue_line(inputs) -> Line | None:
     ):
         return None
     text = inputs.get("text") or ""
-    conversational = len(text) <= 14 and inputs.get("speed_factor", 1.0) >= 0.96
+    speed = inputs.get("speed_factor", 1.0)
+    conversational = len(text) <= 14 and speed >= 0.96
     if inputs["text_lang"] == "zh":
         if match := _SHORT_HAN.fullmatch(text):
             return Line(mandarin=len(match[1]))
         if conversational and len(text) <= 12 and (match := _MIXED.fullmatch(text)):
             return Line(mandarin=len(match[1].replace(" ", "")), mixed=True)
-        if conversational and (match := _ZH_LINE.fullmatch(text)):
-            first, second = match.groups()
-            count = len(first) + len(second)
+        # A slower request still needs protection. The gateway's slowest
+        # delivery is quiet at 0.967 × 0.94, rounded to three places.
+        if len(text) <= 14 and speed >= 0.909 and (match := _ZH_LINE.fullmatch(text)):
+            first, middle, last = match.groups("")
+            count = len(first) + len(middle) + len(last)
             if 5 <= count <= 10:
-                return Line(mandarin=count, before_comma=len(first))
+                return Line(mandarin=count, lead=len(first), interlude=bool(middle))
     elif conversational and _JA_LINE.fullmatch(text) and re.search(r"[ぁ-ゖァ-ヺ]", text):
-        return Line(reaction=reaction_kind(text))
+        phrase = re.fullmatch(r"[ぁ-ゖァ-ヺ]{1,2}、[ぁ-ゖァ-ヺ一-鿿]{6,8}[。！？.!?]?", text)
+        return Line(
+            reaction=reaction_kind(text),
+            japanese_phrase=phrase is not None,
+            japanese_length=sum(c.isalnum() for c in text),
+            short_stop=text[1:3] == "っ、",
+        )
     return None
 
 
-def _condition(args, prefix, line):
+def _trailing_codes(reference, count):
+    """Find recorded silence before the padding that v2 adds at 25 Hz."""
+    if not isinstance(reference, (list, tuple)) or len(reference) != 1:
+        return 0
+    entry = reference[0]
+    spectrum = entry[0] if isinstance(entry, tuple) and entry else entry
+    shape = getattr(spectrum, "shape", ())
+    recorded = count - 15  # 0.6 s of v2 padding
+    if len(shape) != 3 or shape[0] != 1 or recorded < 12 or abs(shape[-1] - 2 * recorded) > 4:
+        return 0
+    power = spectrum.float().square().mean(1).sqrt().flatten()
+    positions = (power >= power.max() * 0.023).nonzero().flatten()
+    if positions.numel() < 8:
+        return 0
+    # A natural pause within a recording must not displace its last syllable.
+    trailing = shape[-1] - 1 - int(positions[-1])
+    return int(trailing / (shape[-1] / recorded))
+
+
+def _condition(args, prefix, line, reference=None):
     if not prefix or len(args) != 4:
         return args
     phones, lengths, prompt, bert = args
     # The pinned text frontend inserts a full stop before fewer than four
     # characters. Expect two phones per syllable and a final punctuation mark.
     # If normalization changed that layout, never risk removing real speech.
-    lead = line.before_comma or line.mandarin
-    start = prefix + int(not line.mixed and lead < 4)
-    # The comma has a phone of its own. Both clauses, that pause and the
-    # final punctuation belong to the target, never to the prompt.
-    width = start + 2 * line.mandarin + (2 if line.before_comma else 1)
+    lead = line.lead or line.mandarin
+    # v2 collapses consecutive ellipsis marks to one phone. A hesitant
+    # opening needs the prepended stop to keep its first syllable audible.
+    padding = int(not line.mixed and lead < 4)
+    start = prefix if line.interlude else prefix + padding
+    punctuation = 1 + bool(line.lead) + line.interlude
+    width = prefix + padding + 2 * line.mandarin + punctuation
     if line.mixed and len(phones.shape) == 2:
         # English has a variable number of phones. Preserve the complete
         # target, including all pauses. Require room for the initial word.
@@ -113,7 +149,15 @@ def _condition(args, prefix, line):
         or bert.shape[2] != width
     ):
         return args
-    return phones[:, start:], lengths - start, prompt[:, -_CONTEXT_START:-_CONTEXT_END], bert[:, :, start:]
+    shift = 0
+    if not line.mixed and not line.lead:
+        tail = _trailing_codes(reference, prompt.shape[1])
+        if tail >= 3:
+            # A short cue can otherwise see only silence. Longer clauses and
+            # mixed language prompts need their existing onset safeguards.
+            shift = min(tail, prompt.shape[1] - _CONTEXT_START)
+    transition = prompt[:, -_CONTEXT_START - shift : -_CONTEXT_END - shift]
+    return phones[:, start:], lengths - start, transition, bert[:, :, start:]
 
 
 def bind_chunks(pipeline, line=lambda: None):
@@ -135,21 +179,37 @@ def bind_chunks(pipeline, line=lambda: None):
 
         if current.mandarin:
             prefix = len(pipeline.prompt_cache.get("phones") or ())
-            conditioned = _condition(args, prefix, current)
+            conditioned = _condition(args, prefix, current, pipeline.prompt_cache.get("refer_spec"))
             if conditioned is args:
-                return _new_tokens(infer(*args, **kwargs))
+                # Keep an unexpected phone layout intact. A short comma
+                # phrase can still stall after its first packet.
+                call = generate if current.lead else infer
+                return _new_tokens(call(*args, **kwargs))
             kwargs["max_len"] = conditioned[0].shape[1]
             if current.mixed:
                 silence = pipeline.configs.mute_tokens["v2"]
                 return _new_tokens(recover_mixed(infer, conditioned, kwargs, silence))
-            if current.before_comma:
+            if current.lead:
                 silence = pipeline.configs.mute_tokens["v2"]
                 return _new_tokens(recover_mandarin(generate, conditioned, kwargs, silence, current.mandarin))
             return _new_tokens(infer(*conditioned, **kwargs))
 
         if current.reaction:
             silence = pipeline.configs.mute_tokens["v2"]
-            return _new_tokens(recover(generate, args, kwargs, silence, current.reaction))
+            return _new_tokens(
+                recover(
+                    generate,
+                    args,
+                    kwargs,
+                    silence,
+                    current.reaction,
+                    characters=current.japanese_length,
+                    short_stop=current.short_stop,
+                )
+            )
+        if current.japanese_phrase:
+            silence = pipeline.configs.mute_tokens["v2"]
+            return _new_tokens(recover_japanese(generate, args, kwargs, silence))
         return _new_tokens(generate(*args, **kwargs))
 
     model.infer_panel_naive = decode
