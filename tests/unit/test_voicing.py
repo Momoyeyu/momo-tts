@@ -151,3 +151,67 @@ def test_gpt_applies_waveform_correction_to_each_native_block_only():
         assert rate == 32000
         np.testing.assert_array_equal(result, smooth(x, rate))
     assert calls == [0.12, 0.12, 0.12]
+
+
+@pytest.mark.parametrize("rate", RATES)
+def test_skipped_silent_or_saturated_spans_match_full_analysis_exactly(rate, monkeypatch):
+    from momo_tts.audio import voicing
+
+    rng = np.random.default_rng(27)
+    hop = round(rate * 0.005)
+    voice = modulated(np.arange(rate // 3) / rate, hz=263)
+    # Different lengths at the RMS bound, transients, regular silence, and
+    # alternating-polarity full-scale intervals. Cross the 1 s scratch boundary.
+    gaps = [
+        np.zeros(21 * hop + 1, dtype=np.int16),
+        np.full(24 * hop + 1, 91, dtype=np.int16),
+        np.tile(np.array([-92, 92], dtype=np.int16), 16 * hop),
+        rng.integers(-91, 92, size=29 * hop + 9, dtype=np.int16),
+        np.full(26 * hop, -32768, dtype=np.int16),
+        np.full(27 * hop, 32767, dtype=np.int16),
+    ]
+    samples = np.concatenate([np.concatenate([gap, voice]) for gap in gaps])
+    samples.setflags(write=False)
+    result = smooth(samples, rate)
+    assert np.any(samples != result)
+    monkeypatch.setattr(voicing, "_analysis_rows", lambda peak: np.arange(len(peak)))
+    np.testing.assert_array_equal(result, smooth(samples, rate))
+
+
+@pytest.mark.parametrize("rate", RATES)
+def test_no_fft_when_every_window_is_protected_by_peak_headroom(rate, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("A saturated frame reached frequency analysis")
+
+    monkeypatch.setattr(np.fft, "rfft", forbidden)
+    samples = np.full(rate // 4, -32768, dtype=np.int16)
+    np.testing.assert_array_equal(smooth(samples, rate), samples)
+
+
+def test_pitch_estimates_keep_both_neighbours_and_the_original_frame_numbers():
+    from momo_tts.audio.voicing import _analysis_rows
+
+    peak = np.array([0, 0, 0, 0.13, 0, 0, 0.91, 0.98, 0.14, 0.99, 0])
+    assert _analysis_rows(peak).tolist() == [2, 3, 4, 7, 8, 9]
+    assert _analysis_rows(np.array([0.12, 0, 0, 0, 0.16])).tolist() == [0, 1, 3, 4]
+
+
+def test_only_immutable_rate_constants_survive_a_phrase():
+    from momo_tts.audio import voicing
+
+    for rate in RATES:
+        hop = round(rate * 0.005)
+        bins = voicing._analysis(rate)
+        windows = voicing._synthesis(rate, hop)
+        assert voicing._analysis(rate) is bins
+        assert voicing._synthesis(rate, hop) is windows
+        for value in (*bins, *windows):
+            if isinstance(value, np.ndarray):
+                assert not value.flags.writeable
+        # Neither an earlier utterance nor its sampling rate changes a later one.
+        sample = modulated(np.arange(rate) / rate)
+        first = smooth(sample, rate)
+        smooth(-sample, rate)
+        np.testing.assert_array_equal(smooth(sample, rate), first)
+    assert voicing._analysis.cache_info().currsize == 2
+    assert voicing._synthesis.cache_info().currsize == 2
