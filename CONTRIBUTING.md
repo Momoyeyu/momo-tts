@@ -9,7 +9,7 @@
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -e '.[test,browser]' ruff==0.17.7
+python -m pip install -e '.[test,browser,quality]' ruff==0.17.7
 python -m playwright install chromium
 ruff check src tests
 ruff format --check src tests
@@ -18,7 +18,7 @@ node --check web/preview.js
 MOMO_TEST_CONSOLE_UI=1 python -m pytest -q -rs
 ```
 
-没有浏览器的最小环境可以只装 `.[test]`，运行 `python -m pytest -q`。合并前仍需完成浏览器验证。Linux CI 另做 Compose 解析和 GPT 容器的离线协议测试。涉及模型、音质或延迟的修改，附上[真实 GPU 结果](docs/testing.md)。
+没有浏览器的最小环境可以只装 `.[test]`，运行 `python -m pytest -q`。合并前仍需完成浏览器验证。Linux CI 另做 Compose 解析和 GPT 容器的离线协议测试。涉及模型、音质或延迟的修改，附上[真实 GPU 结果](docs/testing.md)。处理音质问题时用同一批音频[对照发声和试听](docs/voice-quality.md)，保留变差的片段。只有离线分析工具和相应测试需要 `quality` 依赖。
 
 ## 代码分工
 
@@ -27,7 +27,7 @@ MOMO_TEST_CONSOLE_UI=1 python -m pytest -q -rs
 | `src/momo_tts/contracts/` | 公共消息、错误、鉴权边界和引擎标识 |
 | `core/` | 设备发现、数据根目录、私有文件和运行时快照 |
 | `gateway/` | 请求调度、会话、超时、取消和推理进程生命周期 |
-| `audio/` | 有界参考音解码、口语文本和 PCM 流检查 |
+| `audio/` | 有界参考音解码、口语文本、元音平滑和 PCM 流检查 |
 | `engines/index_tts/`、`engines/gpt_sovits/` | 独立准备脚本、模型清单、依赖、推理、能力和表演映射 |
 | `management/`、`web/` | 管理接口、任务进度和操作页面 |
 | `cli/`、`scripts/momo-tts`、`Makefile` | 复用同一套部署逻辑的命令行入口 |

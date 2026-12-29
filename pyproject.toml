@@ -8,6 +8,7 @@ dynamic = ["dependencies"]
 
 [project.optional-dependencies]
 test = ["pytest>=8.4,<10", "pytest-asyncio>=1.2,<2", "numpy>=1.26,<3"]
+quality = ["numpy>=1.26,<3", "praat-parselmouth==0.4.7"]
 browser = ["playwright>=1.55,<2"]
 
 [project.scripts]

@@ -58,5 +58,5 @@ make status
 ## 开发与许可
 
 - [语音协议、参考音、流式播放和取消](docs/api.md)
-- [目录分工、开发与测试](CONTRIBUTING.md) · [实机性能与听评](docs/testing.md)
+- [目录分工、开发与测试](CONTRIBUTING.md) · [实机性能与听评](docs/testing.md) · [发声质量对照](docs/voice-quality.md)
 - 本仓库原创代码采用 [MIT](LICENSE)。使用前请阅读 [IndexTTS 模型使用许可及第三方声明](THIRD_PARTY_NOTICES.md)。上游代码、模型、字典及录音各有适用条款。本项目不附带角色音色或参考录音。

@@ -1,0 +1,23 @@
+[
+  {"language":"ja","text":"あれ、覚えてたの？","intent":{"mood":"bright"}},
+  {"language":"ja","text":"うん、聞いてるよ。","intent":{"mood":"comfort"}},
+  {"language":"ja","text":"えっ、待って。","intent":{"mood":"bright"}},
+  {"language":"ja","text":"わっ、きれい！","intent":{"mood":"bright"}},
+  {"language":"ja","text":"うん、そっか。","intent":{"mood":"bright"}},
+  {"language":"ja","text":"ね、見てくれた？","intent":{"mood":"comfort"}},
+  {"language":"ja","text":"ちょっと、嬉しかっただけ。","intent":{"mood":"quiet"}},
+  {"language":"ja","text":"ねえ、まだ起きてる？","intent":{"mood":"quiet"}},
+  {"language":"ja","text":"もう一回、もう一回だけ！","intent":{"mood":"bright"}},
+  {"language":"zh","text":"早安，你睡得好吗？","intent":{"mood":"bright","pace":"slower"}},
+  {"language":"zh","text":"等一下，先别点。","intent":{"pace":"slower"}},
+  {"language":"zh","text":"等等，先不要关。","intent":{"mood":"quiet","pace":"slower"}},
+  {"language":"zh","text":"没关系，我在这里。","intent":{"mood":"comfort"}},
+  {"language":"zh","text":"我想试试，可以吗？","intent":{"mood":"bright"}},
+  {"language":"zh","text":"想我了吗？"},
+  {"language":"zh","text":"哎？别走呀，我开玩笑的。","intent":{"mood":"bright"}},
+  {"language":"zh","text":"让我想想……对，在这儿。","intent":{"pace":"slower"}},
+  {"language":"zh","text":"Wait，等我一下。"},
+  {"language":"en","text":"Give me just a second."},
+  {"language":"en","text":"Take your time.","intent":{"mood":"comfort"}},
+  {"language":"ja","text":"あれ、覚えてたの？","intent":{"mood":"bright"}}
+]

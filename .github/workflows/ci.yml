@@ -25,7 +25,7 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             pyproject.toml
-      - run: python -m pip install -e ".[test,browser]" ruff==0.17.7
+      - run: python -m pip install -e ".[test,browser,quality]" ruff==0.17.7
       - name: Validate source, console and command entry points
         run: |
           ruff check src tests

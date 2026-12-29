@@ -20,3 +20,8 @@ momo-tts 原创代码使用 [MIT](LICENSE)。引擎安装时从上游获取代�
 
 - [momo-ui](https://github.com/Momoyeyu/momo-ui) 0.3.0 的界面样式使用 MIT，完整许可见 [web/momo-ui.LICENSE](web/momo-ui.LICENSE)。
 - Python、uv、PyTorch、CUDA、FFmpeg、FastAPI、HTTPX、Uvicorn 等依赖保留各自的许可。安装脚本会使用上游包源，分发安装镜像前请核对随附动态库、模型和工具的要求。
+
+## 语音分析
+
+- 两个推理环境使用各自依赖清单中的 [NumPy](https://numpy.org/doc/stable/license.html) 处理波形。网关和管理服务无需为此增加依赖。
+- 离线对照脚本通过可选的 [Praat-Parselmouth 0.4.7](https://pypi.org/project/praat-parselmouth/0.4.7/) 调用 Praat。其[上游许可](https://github.com/YannickJadoul/Parselmouth/blob/master/LICENSE)为 GPLv3。游戏、服务和引擎均不加载或分发该分析工具的二进制文件。
